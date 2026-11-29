@@ -1,0 +1,9 @@
+# toolchain + downloads (603 MB, recreate with arduino-cli, see README)
+.arduino/
+tools/arduino-cli.exe
+
+# secrets: HA token and Wi-Fi credentials
+.secrets/
+firmware/*/config.h
+
+*.log
