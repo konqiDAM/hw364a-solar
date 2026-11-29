@@ -53,22 +53,25 @@ from it) are git-ignored and hold live credentials.
 
 - One sketch per folder, folder name == `.ino` name.
 - `firmware/HW364A_Hello/` — minimal OLED hello world; useful to prove wiring/toolchain.
-- `firmware/HW364A_Solar/` — the real sketch, three screens flipping every 8 s.
+- `firmware/HW364A_Solar/` — the real sketch, five screens flipping every 6 s.
   - live: 3 REST `GET /api/states/<entity>` per 60 s, Bearer token, one
-    `"state":"<number>"` field extracted by substring (deliberately no JSON library),
-    `CASA`/`RED` at text size 3, production at size 2 in the header, `OBSOLETO` after
-    3 minutes without a good read, Wi-Fi reconnect each loop.
-  - production and consumption graphs: today's total plus up to 25 hourly bars per series
-    from `recorder/statistics_during_period`, every 15 minutes over a hand-rolled `ws://`
-    client on 8123 (deliberately no WebSocket library). One socket, four queries; the
-    command `id` must increase per connection or HA answers `id_reuse`.
+    `"state":"<number>"` field extracted by substring (deliberately no JSON library).
+    One screen per live value (`SOLAR kW`, `CASA kW`, `RED kW`), number at the largest of
+    sizes 5..3 that fits, caption + age in the yellow band, `OBSOLETO` after 3 minutes
+    without a good read, Wi-Fi reconnect each loop.
+  - production and consumption graphs (`SOLAR HOY`, `CONSUMO HOY`): today's total plus up
+    to 25 hourly bars per series from `recorder/statistics_during_period`, every 15 minutes
+    over a hand-rolled `ws://` client on 8123 (deliberately no WebSocket library). One
+    socket, four queries; the command `id` must increase per connection or HA answers
+    `id_reuse`.
+  - five screens, 6 s each (30 s cycle).
   - on-screen text is Spanish (`CASA`, `RED`, `CONSUMO`, `OBSOLETO`, `SIN DATOS`,
-    `CAMBIO DE DIA`); serial diagnostics stay English.
+    `CAMBIO DE DIA`, `IMPORTANDO`, `EXPORTANDO`); serial diagnostics stay English.
   - serial self-checks: `house == production + net`, and each series' hourly bars summing
     to its day total. Failures print their reason and keep the last values on screen.
-  - `INVERT_DISPLAY` at the top of the sketch switches the panel to inverted video. The
-    glass is dual-colour: rows 0-15 are yellow, 16-63 blue. Every screen starts with the
-    `header()` inverted bar in rows 0-15 — never draw anything across that seam.
+  - `INVERT_DISPLAY` at the top of the sketch switches the panel to inverted video (off by
+    default; the user prefers the plain look). The glass is dual-colour: rows 0-15 yellow,
+    16-63 blue. The band is a caption line only — never draw across that seam.
 - `tools/ha-probe.ps1` — PC-side probe, REST live kW, `-Stats` adds today's kWh and hourly
   bars via `recorder/statistics_during_period` over WebSocket. It reads the env file
   itself. Keep it token-silent and keep the non-zero exit on failure.
@@ -82,8 +85,8 @@ from it) are git-ignored and hold live credentials.
 ## Current state and known limits
 
 - Both sketches compile. `HW364A_Solar` was built, flashed and verified against live HA
-  (2026-11-29): flash 271688 B (~26% of 1 MB), IRAM code 28231 B, total IRAM
-  60999/65536 (~93%), static RAM 37208 B of 80 KB. IRAM is the binding constraint and does
+  (2026-11-29): flash 271784 B (~26% of 1 MB), IRAM code 28231 B, total IRAM
+  60999/65536 (~93%), static RAM 37284 B of 80 KB. IRAM is the binding constraint and does
   not change when Wi-Fi connects.
 - `*_energy_*_today` sensors are lifetime counters, **not** today's energy. The today screen
   uses statistics deltas over WebSocket instead. Do not "just display the today sensor" —

@@ -6,47 +6,56 @@ instance on the same LAN.
 The board is a cheap **ESP8266 ESP-12F** (sold as HW-364A) with an SSD1306 128x64 OLED
 soldered on. Firmware polls three Home Assistant sensors once a minute for live production,
 house consumption and grid import/export, and every 15 minutes pulls today's energy
-statistics over a WebSocket. Three screens rotate every 8 s.
+statistics over a WebSocket. Five screens rotate every 6 s, one fact per screen.
 
-The panel's top 16 rows are **yellow**, the rest blue, so every screen starts with an
-inverted header bar in that band — nothing is ever drawn across the colour seam. The UI is in
-Spanish (`CASA` house, `RED` grid, `CONSUMO` consumption).
+The glass is dual-colour: rows 0-15 are **yellow**, 16-63 blue. The band is used as a plain
+caption line (no inverted bar), and nothing is drawn across the seam. The UI is Spanish
+(`CASA` house, `RED` grid, `CONSUMO` consumption).
 
-Live screen:
+## What the numbers mean
+
+`kW` is a **rate** — power flowing at this instant. `kWh` is a **quantity** — energy
+accumulated since local midnight.
+
+| Screen | Meaning |
+|---|---|
+| `SOLAR kW` | What the panels are producing right now |
+| `CASA kW` | What the house is drawing right now |
+| `RED kW` | Net flow at the meter: `+` importing (buying), `−` exporting, `EQUILIBRADO` near zero |
+| `SOLAR HOY` | Energy produced since 00:00 today |
+| `CONSUMO HOY` | Energy consumed since 00:00 today |
+
+So `CONSUMO HOY 18.95` means the house has used 18.95 kWh today, roughly one normal day of
+oven, water heater and background load. If `SOLAR HOY` is lower than `CONSUMO HOY`, the
+difference came from the grid.
 
 ```
-+------------------------------+
-|34s                   0.02    |   <- yellow band, inverted
-|CASA    0.69                  |
-|RED    +0.67                  |
-+------------------------------+
+SOLAR kW                 CASA kW                  RED kW
++------------------+     +------------------+     +------------------+
+|SOLAR kW      34s |     |CASA kW       34s |     |RED kW        34s |
+|                  |     |                  |     |     +0.67        |
+|      0.02        |     |      0.69        |     |   IMPORTANDO     |
++------------------+     +------------------+     +------------------+
+
+SOLAR HOY                     CONSUMO HOY
++------------------+          +------------------+
+|SOLAR HOY         |          |CONSUMO HOY       |
+|         14.84 kWh|          |         18.95 kWh|
+|       #   #      |          |   #       #      |
+|__#_#_#_#_#_#_#___|          |__#_#_#_#_#_#_#___|
+|00   06   12   18 |          |00   06   12   18 |
++------------------+          +------------------+
 ```
 
-Production and consumption screens:
-
-```
-+------------------------------+
-|SOLAR               14.81     |   <- yellow band, inverted
-|                              |
-|              #               |
-|        #     #   #           |
-|    #   # #   # # #   #   #   |
-|__#_#_#_#_#_#_#_#_#_#_#_#_#___|
-|00      06      12      18    |
-+------------------------------+
-```
-
-The live screen uses the largest text that fits: `CASA` and `RED` are drawn at text size 3
-(24 px), production at size 2 inside the header, labels at size 1. The `RED` number carries
-its own sign — `+0.67` importing, `-1.05` exporting. The header's left side is the age of the
-last good read — `34s`, `34m`, `OBSOLETO` after 3 minutes without a successful read,
-`SIN DATOS` if nothing ever arrived. Production below 0.05 kW is shown as 0 (night
-inverter/CT noise).
+The live numbers are drawn at the largest text size that fits: size 5 (40 px) for four
+glyphs such as `0.02`, size 4 for five such as `+0.67`, never below size 3. The caption line
+shows the age of the last good read — `34s`, `34m`, `OBSOLETO` after 3 minutes without a
+successful read, `SIN DATOS` if nothing ever arrived. Production below 0.05 kW is shown as 0
+(night inverter/CT noise).
 
 Each graph screen has one bar per elapsed local hour, scaled to the busiest hour of that
 series, with a tick and a `00/06/12/18` label every 6 hours. Bars appear as the day passes,
-so mid-morning there are fewer than 24; the firmware checks that they add up to the total in
-the header.
+so mid-morning there are fewer than 24; the firmware checks that they add up to the total.
 
 ## Hardware
 
@@ -90,9 +99,9 @@ On this board the OLED is on **GPIO14 / GPIO12** instead, which is why every ske
    `"change":` substrings. A general-purpose WebSocket + JSON library does not fit the
    remaining IRAM, and the replies are small and fixed-shape.
 
-5. It draws the live screen, alternates to production and consumption graphs every 8 s, and
-   prints self-checks on serial: `house == production + net` within CT noise, and each
-   series' hourly bars summing to its day total.
+5. It cycles five screens (three live values, two graphs) every 6 s, and prints self-checks
+   on serial: `house == production + net` within CT noise, and each series' hourly bars
+   summing to its day total.
 
 ```
 prod 0.000  house 0.783  net +0.780 kW  drift 0.003 OK
@@ -109,7 +118,7 @@ values stay on screen instead of being blanked.
 ```
 arduino.ps1                       portable arduino-cli wrapper (all state in .arduino\)
 firmware/HW364A_Hello/            minimal sketch: init the OLED, print "Hello HW-364A"
-firmware/HW364A_Solar/            the real sketch: live kW + today's chart, REST + minimal WS client
+firmware/HW364A_Solar/            the real sketch: five screens, REST + minimal WS client
 tools/ha-probe.ps1                PC-side probe: live kW, -Stats for today's kWh + hourly bars
 tools/make-config.ps1             generates firmware/HW364A_Solar/config.h from .secrets\ha.env
 .secrets/ha.env                   local only, git-ignored (HA URL, token, Wi-Fi)
@@ -171,8 +180,8 @@ git-ignored and regenerated by this script; do not edit it by hand.
 .\arduino.ps1 monitor -p COM3 -c baudrate=115200
 ```
 
-`eesz=1M64` is 1 MB flash / 64 KB SPIFFS. Measured for the solar sketch: 271688 B flash
-(26% of 1 MB), 60999 B IRAM (93% of 65536, 28231 B of it code), 37208 B static RAM of 80 KB.
+`eesz=1M64` is 1 MB flash / 64 KB SPIFFS. Measured for the solar sketch: 271784 B flash
+(26% of 1 MB), 60999 B IRAM (93% of 65536, 28231 B of it code), 37284 B static RAM of 80 KB.
 IRAM is the tight one — it does not change when Wi-Fi connects, so it is effectively a
 fixed budget. The WebSocket client, the 4 KB reply buffer and the drawing code all compete
 for it; add something large and the link fails before the sketch does.

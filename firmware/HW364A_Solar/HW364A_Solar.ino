@@ -25,7 +25,7 @@ const char *STAT_CONS = "sensor.placassolares_envoy_122126089782_energy_consumpt
 
 const uint32_t POWER_MS = 60000;     // REST poll; Envoy updates once a minute
 const uint32_t STATS_MS = 900000;    // statistics are hourly data, 15 min is plenty
-const uint32_t FLIP_MS = 8000;       // screen rotation
+const uint32_t FLIP_MS = 6000;       // screen rotation: 5 screens, 30 s cycle
 const uint32_t STALE_MS = 180000;    // distrust a power reading older than 3 min
 const uint32_t TIMEOUT_MS = 5000;
 
@@ -350,29 +350,23 @@ bool fetchStats() {
 }
 
 // ---------------------------------------------------------------------- screens
-// The panel's top 16 rows are yellow and the rest blue. Every screen therefore starts
-// with an inverted header bar in that band, so nothing is ever split across the seam.
-static void header(const char *label, const char *value) {
-  oled.fillRect(0, 0, 128, 16, SSD1306_WHITE);
-  oled.setTextColor(SSD1306_BLACK);
-  oled.setTextSize(1);
-  oled.setCursor(2, 4);
-  oled.print(label);
-  oled.setTextSize(2);
-  oled.setCursor(126 - 12 * (int)strlen(value), 0);
-  oled.print(value);
+// The glass is dual-colour: rows 0-15 yellow, 16-63 blue. Text only in the yellow band;
+// nothing is drawn across the seam and nothing is inverted.
+static void band(const char *label, const char *right) {
   oled.setTextColor(SSD1306_WHITE);
-  oled.setTextSize(1);            // callers draw size-1 labels next; don't leak size 2
+  oled.setTextSize(1);
+  oled.setCursor(0, 4);
+  oled.print(label);
+  if (right && right[0]) {
+    oled.setCursor(126 - 6 * (int)strlen(right), 4);
+    oled.print(right);
+  }
 }
 
-// A number as large as fits next to its 4-char label: size 3, or size 2 if it is wide.
-static void bigValue(const char *s, int top) {
-  int len = (int)strlen(s);
-  int size = (18 * len <= 96) ? 3 : 2;
-  oled.setTextSize(size);
-  oled.setCursor(126 - 6 * size * len, top + (size == 3 ? 0 : 4));
-  oled.print(s);
-  oled.setTextSize(1);
+// Largest size in 1..maxSize whose glyph run and height fit the blue area.
+static int pickSize(int len, int maxSize) {
+  for (int s = maxSize; s > 1; s--) if (6 * s * len <= 124 && 8 * s <= 46) return s;
+  return 1;
 }
 
 static void ageText(char *out, size_t n) {
@@ -383,26 +377,34 @@ static void ageText(char *out, size_t n) {
   else snprintf(out, n, "%lum", (unsigned long)(ms / 60000));
 }
 
-static void drawLive() {
+static void drawLive(uint8_t idx) {
+  static const char *NAME[3] = {"SOLAR kW", "CASA kW", "RED kW"};
   char v[10], age[10];
-  oled.clearDisplay();
 
   ageText(age, sizeof age);
-  dtostrf(fetched[0] ? kw[0] : 0, 0, 2, v);
-  header(age, fetched[0] ? v : "--");          // yellow band: age + production
+  band(NAME[idx], age);
 
-  // blue area: two big rows with a small label
-  dtostrf(fetched[1] ? kw[1] : 0, 0, 2, v);
-  oled.setCursor(0, 24);
-  oled.print("CASA");
-  bigValue(fetched[1] ? v : "--", 16);
+  dtostrf(fetched[idx] ? kw[idx] : 0, 0, 2, v);
+  if (idx == 2 && v[0] != '-') {                     // grid sign: + importando, - exportando
+    memmove(v + 1, v, strlen(v) + 1);
+    v[0] = '+';
+  }
+  const char *shown = fetched[idx] ? v : "--";
+  int len = (int)strlen(shown);
+  int size = pickSize(len, idx == 2 ? 4 : 5);        // RED keeps room for its word
+  int y = 16 + (48 - 8 * size) / 2;
+  if (idx == 2) y = 17;
+  oled.setTextSize(size);
+  oled.setCursor(126 - 6 * size * len, y);
+  oled.print(shown);
 
-  // grid sign carries the direction: + importando, - exportando
-  dtostrf(fetched[2] ? kw[2] : 0, 0, 2, v);
-  if (v[0] != '-') { memmove(v + 1, v, strlen(v) + 1); v[0] = '+'; }
-  oled.setCursor(0, 48);
-  oled.print("RED");
-  bigValue(fetched[2] ? v : "--", 40);
+  if (idx == 2) {
+    oled.setTextSize(1);
+    const char *dir = !fetched[2] ? "" : (fabsf(kw[2]) < 0.05 ? "EQUILIBRADO"
+                                        : (kw[2] > 0 ? "IMPORTANDO" : "EXPORTANDO"));
+    oled.setCursor(126 - 6 * (int)strlen(dir), 50);
+    oled.print(dir);
+  }
   oled.display();
 }
 
@@ -420,20 +422,25 @@ static void drawGraph(bool cons) {
   bool rolled = have && nowS && endS && nowS >= endS;
   bool ok = have && !rolled;
 
-  char val[10];
-  dtostrf(ok ? total : 0, 0, 2, val);
-  header(cons ? "CONSUMO" : "SOLAR", ok ? val : "--");
+  band(cons ? "CONSUMO HOY" : "SOLAR HOY", NULL);
 
   if (!ok) {
+    oled.setTextSize(1);
     oled.setCursor(0, 28);
     oled.print(rolled ? "CAMBIO DE DIA" : "SIN DATOS");
     oled.display();
     return;
   }
 
+  char totalTxt[14];
+  snprintf(totalTxt, sizeof totalTxt, "%.2f kWh", total);
+  oled.setTextSize(2);
+  oled.setCursor(126 - 12 * (int)strlen(totalTxt), 16);
+  oled.print(totalTxt);
+
   float maxv = 0;
   for (uint8_t i = 0; i < n; i++) if (bars[i] > maxv) maxv = bars[i];
-  const int base = 52, height = 34;
+  const int base = 52, height = 18;
   for (uint8_t i = 0; i < n; i++) {
     int x = 2 + i * 5;
     int h = maxv > 0 ? (int)(height * bars[i] / maxv) : 0;
@@ -441,6 +448,7 @@ static void drawGraph(bool cons) {
     if (h > 0) oled.fillRect(x, base - h, 4, h, SSD1306_WHITE);
     oled.drawPixel(x + 1, base + 1, SSD1306_WHITE);   // hour tick
   }
+  oled.setTextSize(1);
   for (uint8_t i = 0; i < n; i += 6) {                // 00,06,12,18 (+24 on a 25-hour day)
     if (2 + i * 5 + 12 > 128) break;                  // a 2-glyph label would clip
     char lbl[3];
@@ -452,8 +460,11 @@ static void drawGraph(bool cons) {
 }
 
 void draw() {
-  if (screen == 0) drawLive();
-  else drawGraph(screen == 2);
+  oled.clearDisplay();          // every screen starts from a blank buffer
+  if (screen == 0) drawLive(0);
+  else if (screen == 1) drawLive(1);
+  else if (screen == 2) drawLive(2);
+  else drawGraph(screen == 4);
 }
 
 // self-checks: house == production + net; hourly bars must add up to the day total
@@ -549,7 +560,7 @@ void loop() {
       lastStats = millis();
       forceDraw = true;
     }
-    if (first || millis() - lastFlip >= FLIP_MS) { screen = (screen + 1) % 3; lastFlip = millis(); forceDraw = true; }
+    if (first || millis() - lastFlip >= FLIP_MS) { screen = (screen + 1) % 5; lastFlip = millis(); forceDraw = true; }
   }
   first = false;
 
