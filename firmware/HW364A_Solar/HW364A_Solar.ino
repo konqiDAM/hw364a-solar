@@ -388,6 +388,11 @@ static int textWidth(const GFXfont *f, const char *s) {
 }
 
 static void band(const char *label) {
+  static const char *warned = NULL;   // Adafruit_GFX wraps at 128 px; say it once
+  if (label != warned && textWidth(&FreeSansBold9pt7b, label) > 127) {
+    warned = label;
+    Serial.printf("WARN caption too wide: %s\n", label);
+  }
   oled.setFont(&FreeSansBold9pt7b);
   oled.setTextColor(SSD1306_WHITE);
   oled.setCursor(0, 13);
@@ -449,12 +454,12 @@ static void drawGraph(bool cons) {
   bool rolled = have && nowS && endS && nowS >= endS;
   bool ok = have && !rolled;
 
-  band(cons ? "CONSUMO HOY" : "SOLAR HOY");
+  band(cons ? "CONSUM HOY" : "SOLAR HOY");
 
   if (!ok) {
     oled.setFont(&FreeSansBold9pt7b);
     oled.setCursor(0, 40);
-    oled.print(rolled ? "CAMBIO DE DIA" : "SIN DATOS");
+    oled.print(rolled ? "NUEVO DIA" : "SIN DATOS");
     oled.setFont(NULL);
     oled.display();
     return;

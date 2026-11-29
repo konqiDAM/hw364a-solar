@@ -27,10 +27,10 @@ accumulated since local midnight.
 | `CONSUMO kW` | What the house is drawing right now |
 | `IMPORT kW` / `EXPORT kW` | Net flow at the meter, named: importing (buying) or exporting. `CERO kW` near zero |
 | `SOLAR HOY` | Energy produced since 00:00 today |
-| `CONSUMO HOY` | Energy consumed since 00:00 today |
+| `CONSUM HOY` | Energy consumed since 00:00 today |
 
-So `CONSUMO HOY 18.95 kWh` means the house has used 18.95 kWh today, roughly one normal day
-of oven, water heater and background load. If `SOLAR HOY` is lower than `CONSUMO HOY`, the
+So `CONSUM HOY 18.95 kWh` means the house has used 18.95 kWh today, roughly one normal day
+of oven, water heater and background load. If `SOLAR HOY` is lower than `CONSUM HOY`, the
 difference came from the grid.
 
 ```
@@ -42,9 +42,9 @@ SOLAR kW               CONSUMO kW              IMPORT kW
 |                  |    |                  |    |                  |
 +------------------+    +------------------+    +------------------+
 
-SOLAR HOY                    CONSUMO HOY
+SOLAR HOY                    CONSUM HOY
 +------------------+         +------------------+
-|SOLAR HOY         |         |CONSUMO HOY       |
+|SOLAR HOY         |         |CONSUM HOY        |
 |        14.84 kWh |         |        18.95 kWh |
 |       #   #      |         |   #       #      |
 |__#_#_#_#_#_#_#___|         |__#_#_#_#_#_#_#___|

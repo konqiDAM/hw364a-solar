@@ -60,20 +60,21 @@ from it) are git-ignored and hold live credentials.
     `IMPORT kW` / `EXPORT kW` / `CERO kW`. Caption in the yellow band, number at 24 pt.
     The caption replaces itself with `OBSOLETO` after 3 minutes without a good read or
     `SIN DATOS` if nothing arrived; Wi-Fi reconnect each loop.
-  - production and consumption graphs (`SOLAR HOY`, `CONSUMO HOY`): today's total plus up
+  - production and consumption graphs (`SOLAR HOY`, `CONSUM HOY`): today's total plus up
     to 25 hourly bars per series from `recorder/statistics_during_period`, every 15 minutes
     over a hand-rolled `ws://` client on 8123 (deliberately no WebSocket library). One
     socket, four queries; the command `id` must increase per connection or HA answers
     `id_reuse`.
   - five screens, 8 s each (40 s cycle).
   - on-screen text is Spanish (`CONSUMO`, `IMPORT`, `EXPORT`, `CERO`, `OBSOLETO`,
-    `SIN DATOS`, `CAMBIO DE DIA`); serial diagnostics stay English.
+    `SIN DATOS`, `NUEVO DIA`); serial diagnostics stay English.
   - text uses FreeSansBold 9 pt (captions) and 24 pt (live numbers), 12 pt for graph
     totals. They are proportional: right-align with `getTextBounds()`, never `strlen*6`.
-    Measured widths: `CONSUMO HOY` 127 px, `SOLAR kW` 94, `CONSUMO kW` 127, `IMPORT kW` 102,
+    Measured widths: `CONSUM HOY` ~117 px, `SOLAR kW` 94, `CONSUMO kW` 127, `IMPORT kW` 102,
     `+0.67` 113, `18.95 kWh` 114 at 12 pt. Nothing may grow without re-measuring. Live
-    numbers sit at baseline 52 (24 pt ink is 33 above / 1 below: rows 19-53); the graph
-    total sits at baseline 34 (12 pt ink 17 above: rows 17-34) so nothing crosses row 16.
+    numbers sit at baseline 52 (24 pt ink is 33 above / 1 below: rows 19-53); the graph total sits at baseline 34 (12 pt ink 17 above: rows 17-34) so nothing crosses row 16. Keep captions at or under 127 px measured ink width: Adafruit_GFX wraps at the
+    right edge (its advance test is not the same as ink width, so 127 px can render on one
+    line for some strings and wrap for others). `band()` warns once on serial above 127.
   - serial self-checks: `house == production + net`, and each series' hourly bars summing
     to its day total. Failures print their reason and keep the last values on screen.
   - `INVERT_DISPLAY` at the top of the sketch switches the panel to inverted video (off by
