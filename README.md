@@ -10,11 +10,11 @@ statistics over a WebSocket. Five screens rotate every 8 s, one fact per screen.
 
 The glass is dual-colour: rows 0-15 are **yellow**, 16-63 blue. The band is a plain caption
 line (no inverted bar, no `kW` marker of its own), and nothing is drawn across the seam. The
-UI is Spanish (`CASA` house, `RED` grid, `CONSUMO` consumption).
+UI is Spanish (`CONSUMO` consumption, `IMPORT` / `EXPORT` grid direction).
 
 Text uses Adafruit's built-in **FreeSansBold** fonts rather than the 5x7 bitmap: 9 pt for the
 captions (13 px tall) and 24 pt for the live numbers. They are proportional, so alignment is
-measured with `getTextBounds()`.
+measured with `getTextBounds()` with text wrapping disabled. Numbers fall back 24 -> 18 -> 12 pt\nwhen a value is too wide, and graph totals 12 -> 9 pt.
 
 ## What the numbers mean
 
@@ -105,7 +105,7 @@ On this board the OLED is on **GPIO14 / GPIO12** instead, which is why every ske
    `"change":` substrings. A general-purpose WebSocket + JSON library does not fit the
    remaining IRAM, and the replies are small and fixed-shape.
 
-5. It cycles five screens (three live values, two graphs) every 6 s, and prints self-checks
+5. It cycles five screens (three live values, two graphs) every 8 s, and prints self-checks
    on serial: `house == production + net` within CT noise, and each series' hourly bars
    summing to its day total.
 

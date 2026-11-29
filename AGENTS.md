@@ -70,11 +70,12 @@ from it) are git-ignored and hold live credentials.
     `SIN DATOS`, `NUEVO DIA`); serial diagnostics stay English.
   - text uses FreeSansBold 9 pt (captions) and 24 pt (live numbers), 12 pt for graph
     totals. They are proportional: right-align with `getTextBounds()`, never `strlen*6`.
-    Measured widths: `CONSUM HOY` ~117 px, `SOLAR kW` 94, `CONSUMO kW` 127, `IMPORT kW` 102,
+    Measured ink widths: `CONSUM HOY` ~125, `SOLAR kW` 94, `CONSUMO kW` 127, `IMPORT kW` 104,
     `+0.67` 113, `18.95 kWh` 114 at 12 pt. Nothing may grow without re-measuring. Live
-    numbers sit at baseline 52 (24 pt ink is 33 above / 1 below: rows 19-53); the graph total sits at baseline 34 (12 pt ink 17 above: rows 17-34) so nothing crosses row 16. Keep captions at or under 127 px measured ink width: Adafruit_GFX wraps at the
-    right edge (its advance test is not the same as ink width, so 127 px can render on one
-    line for some strings and wrap for others). `band()` warns once on serial above 127.
+    numbers sit at baseline 52 (24 pt ink is 33 above / 1 below: rows 19-53); the graph total sits at baseline 34 (12 pt ink 17 above: rows 17-34) so nothing crosses row 16. Text wrapping is disabled (`setTextWrap(false)`) because GFX wraps on glyph advances, not
+    ink width: that split captions and could split numbers. Keep captions at or under 127 px
+    ink; `band()` warns once on serial above that. Live values fall back 24 -> 18 -> 12 pt,
+    graph totals 12 -> 9 pt, when their measured width exceeds 126.
   - serial self-checks: `house == production + net`, and each series' hourly bars summing
     to its day total. Failures print their reason and keep the last values on screen.
   - `INVERT_DISPLAY` at the top of the sketch switches the panel to inverted video (off by
@@ -127,7 +128,7 @@ from it) are git-ignored and hold live credentials.
 - **Statistics need a clock only for `start_time`.** No NTP, no timezone database: the UTC
   `Date:` header of any HTTP reply gives "now", and HA's own day bucket gives local
   midnight. Anything that parses or formats local time on the board is a regression.
-- **Fewer than 24 bars is normal.** Future hours have no buckets yet, so 22 bars at 22:00 is
+- **Fewer than the maximum bars is normal.** Future hours have no buckets yet, so 22 bars at 22:00 is
   the expected output and the sum still matches the day total.
 
 ## Working rules

@@ -324,8 +324,9 @@ static bool fetchSeries(WiFiClient &c, const char *entity,
   // hourly window there and sum the bars for the day total.
   bool fromHours = false;
   if (nowS && *endS <= nowS) {
+    if (nowS - *endS > 25 * 3600UL) { statsErr = "day bucket stale"; return false; }
     *startS = *endS;
-    *endS = *startS + 86400;   // only used to detect rollover; DST days may be off by 1 h
+    *endS = *startS + 25 * 3600UL;   // longest local day (DST fall-back), only guards rollover
     *day = 0;
     fromHours = true;
   }
@@ -345,7 +346,7 @@ static bool fetchSeries(WiFiClient &c, const char *entity,
     for (int i = 0; i < n; i++) sum += hours[i];
     *day = sum;
   }
-  if (n == 0) Serial.printf("note: no hourly buckets for %s yet\n", entity);
+  if (n == 0) Serial.printf("note: no hourly buckets for %s yet, total %.2f from the day bucket\n", entity, *day);
   *count = (uint8_t)n;
   return true;
 }
@@ -520,6 +521,7 @@ void checkSeries(const char *name, bool have, uint32_t endS, float total, const 
     Serial.printf("%s failed: %s\n", name, rolled ? "day rolled over" : (statsErr[0] ? statsErr : "unknown"));
     return;
   }
+  if (n == 0) { Serial.printf("%s day %.2f kWh, no buckets yet\n", name, total); return; }
   float sum = 0;
   for (uint8_t i = 0; i < n; i++) sum += bars[i];
   Serial.printf("%s day %.2f kWh  %u bars  sum %.2f  %s\n", name, total, n, sum,
@@ -563,6 +565,7 @@ void setup() {
 #if INVERT_DISPLAY
   oled.invertDisplay(true);
 #endif
+  oled.setTextWrap(false);   // we place every string ourselves; GFX wrapping splits numbers
   oled.ssd1306_command(0x81);   // contrast: default 0xCF, max is 0xFF
   oled.ssd1306_command(0xFF);
   oled.clearDisplay();
