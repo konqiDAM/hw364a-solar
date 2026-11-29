@@ -53,24 +53,27 @@ from it) are git-ignored and hold live credentials.
 
 - One sketch per folder, folder name == `.ino` name.
 - `firmware/HW364A_Hello/` — minimal OLED hello world; useful to prove wiring/toolchain.
-- `firmware/HW364A_Solar/` — the real sketch, five screens flipping every 6 s.
+- `firmware/HW364A_Solar/` — the real sketch, five screens flipping every 8 s.
   - live: 3 REST `GET /api/states/<entity>` per 60 s, Bearer token, one
     `"state":"<number>"` field extracted by substring (deliberately no JSON library).
-    One screen per live value (`SOLAR kW`, `CASA kW`, `RED kW`), number at the largest of
-    sizes 5..3 that fits, caption + age in the yellow band, `OBSOLETO` after 3 minutes
-    without a good read, Wi-Fi reconnect each loop.
+    One screen per live value: `SOLAR kW`, `CONSUMO kW`, and the meter named
+    `IMPORT kW` / `EXPORT kW` / `CERO kW`. Caption in the yellow band, number at 24 pt.
+    The caption replaces itself with `OBSOLETO` after 3 minutes without a good read or
+    `SIN DATOS` if nothing arrived; Wi-Fi reconnect each loop.
   - production and consumption graphs (`SOLAR HOY`, `CONSUMO HOY`): today's total plus up
     to 25 hourly bars per series from `recorder/statistics_during_period`, every 15 minutes
     over a hand-rolled `ws://` client on 8123 (deliberately no WebSocket library). One
     socket, four queries; the command `id` must increase per connection or HA answers
     `id_reuse`.
   - five screens, 8 s each (40 s cycle).
-  - on-screen text is Spanish (`CASA`, `RED`, `CONSUMO`, `OBSOLETO`, `SIN DATOS`,
-    `CAMBIO DE DIA`, `IMPORTA`, `EXPORTA`, `CERO`); serial diagnostics stay English.
+  - on-screen text is Spanish (`CONSUMO`, `IMPORT`, `EXPORT`, `CERO`, `OBSOLETO`,
+    `SIN DATOS`, `CAMBIO DE DIA`); serial diagnostics stay English.
   - text uses FreeSansBold 9 pt (captions) and 24 pt (live numbers), 12 pt for graph
     totals. They are proportional: right-align with `getTextBounds()`, never `strlen*6`.
-    Measured widths: `CONSUMO HOY` 127 px, `SOLAR kW` 94, `+0.67` 113, `18.95 kWh` 114 at
-    12 pt. Nothing may grow without re-measuring.
+    Measured widths: `CONSUMO HOY` 127 px, `SOLAR kW` 94, `CONSUMO kW` 127, `IMPORT kW` 102,
+    `+0.67` 113, `18.95 kWh` 114 at 12 pt. Nothing may grow without re-measuring. Live
+    numbers sit at baseline 52 (24 pt ink is 33 above / 1 below: rows 19-53); the graph
+    total sits at baseline 34 (12 pt ink 17 above: rows 17-34) so nothing crosses row 16.
   - serial self-checks: `house == production + net`, and each series' hourly bars summing
     to its day total. Failures print their reason and keep the last values on screen.
   - `INVERT_DISPLAY` at the top of the sketch switches the panel to inverted video (off by
@@ -89,15 +92,18 @@ from it) are git-ignored and hold live credentials.
 ## Current state and known limits
 
 - Both sketches compile. `HW364A_Solar` was built, flashed and verified against live HA
-  (2026-11-29): flash 286456 B (~27% of 1 MB), IRAM code 28231 B, total IRAM
-  60999/65536 (~93%), static RAM 37272 B of 80 KB. IRAM is the binding constraint and does
+  (2026-11-29): flash 291960 B (~28% of 1 MB), IRAM code 28231 B, total IRAM
+  60999/65536 (~93%), static RAM 37304 B of 80 KB. IRAM is the binding constraint and does
   not change when Wi-Fi connects.
 - `*_energy_*_today` sensors are lifetime counters, **not** today's energy. The today screen
   uses statistics deltas over WebSocket instead. Do not "just display the today sensor" —
   that number is wrong.
 - HA timezone is Europe/Madrid; hourly statistics buckets are local hours. The board has no
   clock and no timezone code: the `period:"day"` bucket for today starts at local midnight,
-  and that epoch is reused as `start_time` for the `period:"hour"` query. The only absolute
+  and that epoch is reused as `start_time` for the `period:"hour"` query. If the newest day
+  bucket has already ended (the first minutes after local midnight, before HA opens today's)
+  its `end` is the midnight boundary: start the hourly window there and sum the bars. Zero
+  hourly buckets is a normal transient at an hour boundary, not an error. The only absolute
   time is the HTTP `Date:` header, used to ask for "3 days ago". The probe still maps to
   Windows zone id `Romance Standard Time`.
 - Mid-day, statistics only hold elapsed hours: ~22 bars at 22:00 is correct, not a parse

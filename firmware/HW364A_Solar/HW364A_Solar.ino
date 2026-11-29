@@ -11,6 +11,7 @@
 #include <Adafruit_SSD1306.h>
 #include <Fonts/FreeSansBold9pt7b.h>
 #include <Fonts/FreeSansBold12pt7b.h>
+#include <Fonts/FreeSansBold18pt7b.h>
 #include <Fonts/FreeSansBold24pt7b.h>
 #include "config.h"
 
@@ -318,9 +319,17 @@ static bool fetchSeries(WiFiClient &c, const char *entity,
   if (m < 0 || m >= (int)sizeof cmd) { statsErr = "cmd too long"; return false; }
   if (!wsQuery(c, cmd, qid)) return false;
   if (!parseLastBucket(startS, endS, day)) { statsErr = "no day bucket"; return false; }
-  // A day bucket that has already ended is yesterday's: just after local midnight the
-  // recorder may not have opened today's yet. Costs one "no stats" cycle around 00:00.
-  if (nowS && (*endS <= nowS || *startS > nowS + 60)) { statsErr = "day bucket not today"; return false; }
+  // If the newest day bucket has already ended it is yesterday's: HA has not opened today's
+  // yet (it can lag until the first hour closes). Its end is local midnight, so start the
+  // hourly window there and sum the bars for the day total.
+  bool fromHours = false;
+  if (nowS && *endS <= nowS) {
+    *startS = *endS;
+    *endS = *startS + 86400;   // only used to detect rollover; DST days may be off by 1 h
+    *day = 0;
+    fromHours = true;
+  }
+  if (nowS && *startS > nowS + 60) { statsErr = "day bucket not today"; return false; }
 
   isoFromEpoch(*startS, iso, sizeof iso);
   qid = wsNextId++;
@@ -331,7 +340,12 @@ static bool fetchSeries(WiFiClient &c, const char *entity,
   if (m < 0 || m >= (int)sizeof cmd) { statsErr = "cmd too long"; return false; }
   if (!wsQuery(c, cmd, qid)) return false;
   int n = parseChanges(hours, 25);   // a fall-back DST day has 25 local hours
-  if (n <= 0) { statsErr = "no buckets"; return false; }
+  if (fromHours) {                   // no day bucket yet: the bars are the only source
+    float sum = 0;
+    for (int i = 0; i < n; i++) sum += hours[i];
+    *day = sum;
+  }
+  if (n == 0) Serial.printf("note: no hourly buckets for %s yet\n", entity);
   *count = (uint8_t)n;
   return true;
 }
@@ -364,6 +378,15 @@ static void textRight(const char *s, int rightEdge, int baseline) {
   oled.print(s);
 }
 
+// Width of a string in a given font (these fonts are proportional).
+static int textWidth(const GFXfont *f, const char *s) {
+  oled.setFont(f);
+  int16_t x1, y1;
+  uint16_t w, h;
+  oled.getTextBounds(s, 0, 0, &x1, &y1, &w, &h);
+  return (int)w;
+}
+
 static void band(const char *label) {
   oled.setFont(&FreeSansBold9pt7b);
   oled.setTextColor(SSD1306_WHITE);
@@ -381,33 +404,34 @@ static void ageText(char *out, size_t n) {
 }
 
 static void drawLive(uint8_t idx) {
-  static const char *NAME[3] = {"SOLAR kW", "CASA kW", "RED kW"};
+  static const char *NAME[3] = {"SOLAR kW", "CONSUMO kW", "RED kW"};
   char v[10];
-
-  // the caption owns the band; when data is unusable it says so instead of adding a marker
-  bool stale = lastOkMs == 0 || millis() - lastOkMs > STALE_MS;
-  const char *cap = !fetched[idx] ? "SIN DATOS" : (stale ? "OBSOLETO" : NAME[idx]);
-  band(cap);
 
   dtostrf(fetched[idx] ? kw[idx] : 0, 0, 2, v);
   if (idx == 2 && v[0] != '-') {                     // grid sign: + importando, - exportando
     memmove(v + 1, v, strlen(v) + 1);
     v[0] = '+';
   }
-  const char *shown = fetched[idx] ? v : "--";
 
-  oled.setFont(&FreeSansBold24pt7b);
-  textRight(shown, 126, idx == 2 ? 44 : 52);
-  oled.setFont(NULL);
-
-  if (idx == 2) {
-    // short words: IMPORTANDO/EXPORTANDO are ~126 px at this size, too tight to risk
-    const char *dir = !fetched[2] ? "" : (fabsf(kw[2]) < 0.05 ? "CERO"
-                                        : (kw[2] > 0 ? "IMPORTA" : "EXPORTA"));
-    oled.setFont(&FreeSansBold9pt7b);
-    textRight(dir, 126, 62);
-    oled.setFont(NULL);
+  // the caption carries name, unit and grid direction; it turns into the stale state
+  const char *cap = NAME[idx];
+  if (idx == 2 && fetched[2]) {
+    cap = fabsf(kw[2]) < 0.05 ? "CERO kW" : (kw[2] > 0 ? "IMPORT kW" : "EXPORT kW");
   }
+  bool stale = lastOkMs == 0 || millis() - lastOkMs > STALE_MS;
+  if (!fetched[idx]) cap = "SIN DATOS";
+  else if (stale) cap = "OBSOLETO";
+  band(cap);
+
+  const char *shown = fetched[idx] ? v : "--";
+  // largest font whose measured width fits; +10.00 at 24 pt would run past the left edge
+  const GFXfont *f = &FreeSansBold24pt7b;
+  int baseline = 52;
+  if (textWidth(f, shown) > 126) { f = &FreeSansBold18pt7b; baseline = 48; }
+  if (textWidth(f, shown) > 126) { f = &FreeSansBold12pt7b; baseline = 34; }
+  oled.setFont(f);
+  textRight(shown, 126, baseline);
+  oled.setFont(NULL);
   oled.display();
 }
 
@@ -438,13 +462,16 @@ static void drawGraph(bool cons) {
 
   char totalTxt[14];
   snprintf(totalTxt, sizeof totalTxt, "%.2f kWh", total);
-  oled.setFont(&FreeSansBold12pt7b);
-  textRight(totalTxt, 126, 31);        // ink ~18..31, bars start below
+  const GFXfont *tf = &FreeSansBold12pt7b;      // 12pt ink is 17 above baseline
+  int tbase = 34;
+  if (textWidth(tf, totalTxt) > 126) { tf = &FreeSansBold9pt7b; tbase = 30; }
+  oled.setFont(tf);
+  textRight(totalTxt, 126, tbase);
   oled.setFont(NULL);
 
   float maxv = 0;
   for (uint8_t i = 0; i < n; i++) if (bars[i] > maxv) maxv = bars[i];
-  const int base = 52, height = 18;
+  const int base = 52, height = 16;
   for (uint8_t i = 0; i < n; i++) {
     int x = 2 + i * 5;
     int h = maxv > 0 ? (int)(height * bars[i] / maxv) : 0;
