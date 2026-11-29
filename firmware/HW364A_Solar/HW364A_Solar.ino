@@ -44,6 +44,7 @@ uint32_t hourAt[25];  // bucket start per bar: positions survive a missing hour,
 uint8_t hourCount = 0;
 float dayKwh = 0;
 bool haveStats = false;
+uint32_t prodOkMs = 0, consOkMs = 0;   // when each series last refreshed; old ones age out
 uint32_t todayStartS = 0;
 uint32_t todayEndS = 0;
 float consKwh[25];
@@ -123,16 +124,22 @@ bool fetchKw(uint8_t i, float *out) {
 
   static char body[1400];
   size_t len = 0;
+  bool over = false;
   uint32_t t0 = millis();
   while (millis() - t0 < TIMEOUT_MS) {
-    while (c.available() && len < sizeof(body) - 1) body[len++] = (char)c.read();
+    while (c.available()) {
+      int ch = c.read();
+      if (ch < 0) break;
+      if (len < sizeof(body) - 1) body[len++] = (char)ch;
+      else over = true;          // keep draining so the socket does not block
+    }
     if (!c.connected() && !c.available()) break;
     delay(1);   // yield: a silent peer would otherwise trip the loop watchdog
   }
   body[len] = 0;
   c.stop();
 
-  if (len >= sizeof(body) - 1) { lastErr = "reply too big"; return false; }
+  if (over) { lastErr = "reply too big"; return false; }
   if (strstr(body, "HTTP/1.1 401")) { lastErr = "401 token"; return false; }
   if (!strstr(body, "HTTP/1.1 200")) { lastErr = "http error"; return false; }
   uint32_t t = parseHttpDate(body);             // every response carries Date
@@ -295,17 +302,32 @@ static bool parseNumber(const char *p, double *out) {
   return true;
 }
 
+// A bucket field must live inside its own object: no intervening "start":, and end before change.
+// Epoch values are range-checked so the uint32 cast can never overflow.
+static bool bucketField(const char *p, const char *nextStart, const char **endOut, const char **changeOut) {
+  const char *en = strstr(p, "\"end\":");
+  const char *ch = strstr(p, "\"change\":");
+  if (!en || !ch) return false;
+  if (nextStart && (en > nextStart || ch > nextStart)) return false;
+  if (en > ch) return false;
+  *endOut = en;
+  *changeOut = ch;
+  return true;
+}
+
+static bool saneEpoch(double ms) { return ms > 0 && ms < 4102444800000.0; }   // before year 2100
+
 // Last {start, end, change} triple of the reply.
 static bool parseLastBucket(uint32_t *startS, uint32_t *endS, float *kwh) {
   const char *p = rx;
   bool any = false;
   while ((p = strstr(p, "\"start\":")) != NULL) {
     p += 8;
+    const char *en, *ch;
+    if (!bucketField(p, strstr(p, "\"start\":"), &en, &ch)) return false;
     double startMs, endMs, change;
-    const char *en = strstr(p, "\"end\":");
-    const char *ch = strstr(p, "\"change\":");
-    if (!en || !ch) break;
     if (!parseNumber(p, &startMs) || !parseNumber(en + 6, &endMs) || !parseNumber(ch + 9, &change)) return false;
+    if (!saneEpoch(startMs) || !saneEpoch(endMs)) return false;
     if (startS) *startS = (uint32_t)(startMs / 1000.0);
     if (endS) *endS = (uint32_t)(endMs / 1000.0);
     *kwh = (float)change;
@@ -320,10 +342,12 @@ static int parseChanges(float *out, uint32_t *starts, int max) {
   int n = 0;
   const char *p = rx;
   while (n < max && (p = strstr(p, "\"start\":")) != NULL) {
+    p += 8;
+    const char *en, *ch;
+    if (!bucketField(p, strstr(p, "\"start\":"), &en, &ch)) return -1;
     double startMs, change;
-    const char *ch = strstr(p, "\"change\":");
-    if (!ch) return -1;
-    if (!parseNumber(p + 8, &startMs) || !parseNumber(ch + 9, &change)) return -1;
+    if (!parseNumber(p, &startMs) || !parseNumber(ch + 9, &change)) return -1;
+    if (!saneEpoch(startMs)) return -1;
     if (starts) starts[n] = (uint32_t)(startMs / 1000.0);
     out[n++] = (float)change;
     p = ch + 9;
@@ -404,8 +428,8 @@ bool fetchStats() {
   bool cons = fetchSeries(c, STAT_CONS, &consStartS, &consEndS, &consDayKwh, consKwh, consAt, &consCount);
   c.stop();
 
-  if (prod) haveStats = true;   // a transient failure keeps the last good series on screen
-  if (cons) haveCons = true;
+  if (prod) { haveStats = true; prodOkMs = millis(); }   // transient failures keep the last good series
+  if (cons) { haveCons = true; consOkMs = millis(); }
   if (prod && cons) statsErr = "";
   return prod || cons;
 }
@@ -495,15 +519,17 @@ static void drawGraph(bool cons) {
   uint8_t n = cons ? consCount : hourCount;
 
   // data is only "today" while the day bucket is still open; after midnight it is yesterday's
+  uint32_t okMs = cons ? consOkMs : prodOkMs;
+  bool fresh = okMs && millis() - okMs < 45 * 60000UL;   // three missed polls: stop trusting it
   bool rolled = have && nowS && endS && nowS >= endS;
-  bool ok = have && !rolled;
+  bool ok = have && fresh && !rolled;
 
   band(cons ? "CONSUM HOY" : "SOLAR HOY");
 
   if (!ok) {
     oled.setFont(&FreeSansBold9pt7b);
     oled.setCursor(0, 40);
-    oled.print(rolled ? "NUEVO DIA" : "SIN DATOS");
+    oled.print(rolled ? "NUEVO DIA" : (have ? "OBSOLETO" : "SIN DATOS"));
     oled.setFont(NULL);
     oled.display();
     return;
@@ -534,11 +560,8 @@ static void drawGraph(bool cons) {
     oled.drawPixel(x + 1, base + 1, SSD1306_WHITE);   // hour tick
   }
   oled.setTextSize(1);
-  for (uint8_t i = 0; i < n; i++) {                   // labels follow the bucket hour, not the index
-    uint32_t rel = at[i] >= winStart ? at[i] - winStart : 0;
-    int hr = (int)(rel / 3600);
-    if (hr < 0 || hr > 24 || hr % 6) continue;
-    if (2 + hr * 5 + 12 > 128) break;                 // a 2-glyph label would clip
+  for (int hr = 0; hr <= 24; hr += 6) {             // full day scale, independent of missing buckets
+    if (2 + hr * 5 + 12 > 128) continue;              // a 2-glyph label would clip
     char lbl[3];
     snprintf(lbl, sizeof lbl, "%02d", hr);
     oled.setCursor(2 + hr * 5, base + 3);

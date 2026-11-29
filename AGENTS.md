@@ -79,6 +79,9 @@ from it) are git-ignored and hold live credentials.
   - statistics values are parsed strictly (`parseNumber`): a null, `NaN` or junk `change` fails the
     series instead of becoming 0, and each bar is positioned from its bucket `start`, not its
     array index, so a missing hour cannot shift later bars.
+  - a failed statistics fetch keeps the last good series on screen; each series carries its own
+    refresh timestamp and shows `OBSOLETO` after 45 min (three missed polls), `NUEVO DIA` when
+    the day bucket has closed and `SIN DATOS` if it never arrived.
   - serial self-checks: `house == production + net`, and each series' hourly bars summing
     to its day total. Failures print their reason and keep the last values on screen.
   - `INVERT_DISPLAY` at the top of the sketch switches the panel to inverted video (off by
