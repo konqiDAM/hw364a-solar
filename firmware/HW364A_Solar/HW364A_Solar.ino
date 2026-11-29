@@ -1,5 +1,6 @@
+// Copyright (C) 2026 konqiDAM - GPL-3.0-or-later, see LICENSE.
 // HW-364A solar monitor: live power over REST + today's hourly production graph.
-// Two rotating screens. No JSON library and no WebSocket library:
+// Five rotating screens. No JSON library and no WebSocket library:
 //   - REST: each /api/states answer carries one fixed "state":"<number>" field.
 //   - WS:   minimal client for recorder/statistics_during_period (plain ws:// on 8123).
 // "Today" needs no timezone code: the daily statistics bucket starts at local midnight,
@@ -39,12 +40,14 @@ uint32_t lastOkMs = 0;
 const char *lastErr = "";
 
 float hourKwh[25];   // 25 on the DST fall-back day
+uint32_t hourAt[25];  // bucket start per bar: positions survive a missing hour, unlike indexes
 uint8_t hourCount = 0;
 float dayKwh = 0;
 bool haveStats = false;
 uint32_t todayStartS = 0;
 uint32_t todayEndS = 0;
 float consKwh[25];
+uint32_t consAt[25];
 uint8_t consCount = 0;
 float consDayKwh = 0;
 bool haveCons = false;
@@ -103,6 +106,8 @@ static void isoFromEpoch(uint32_t t, char *out, size_t n) {
 }
 
 // ------------------------------------------------------------------ REST state
+static bool parseNumber(const char *p, double *out);   // defined with the statistics parsing
+
 bool fetchKw(uint8_t i, float *out) {
   WiFiClient c;
   if (!c.connect(HA_HOST, HA_PORT)) { lastErr = "no connect"; return false; }
@@ -127,6 +132,7 @@ bool fetchKw(uint8_t i, float *out) {
   body[len] = 0;
   c.stop();
 
+  if (len >= sizeof(body) - 1) { lastErr = "reply too big"; return false; }
   if (strstr(body, "HTTP/1.1 401")) { lastErr = "401 token"; return false; }
   if (!strstr(body, "HTTP/1.1 200")) { lastErr = "http error"; return false; }
   uint32_t t = parseHttpDate(body);             // every response carries Date
@@ -136,7 +142,9 @@ bool fetchKw(uint8_t i, float *out) {
   if (!p) { lastErr = "no state field"; return false; }
   p += 9;
   if (!strncmp(p, "unavailable", 11) || !strncmp(p, "unknown", 7)) { lastErr = "sensor unavailable"; return false; }
-  *out = atof(p);
+  double v;
+  if (!parseNumber(p, &v)) { lastErr = "sensor not numeric"; return false; }   // "", "none", junk
+  *out = (float)v;
   return true;
 }
 
@@ -274,41 +282,64 @@ static bool wsQuery(WiFiClient &c, const char *cmd, uint16_t id) {
   return true;
 }
 
-// Last {start, end, change} triple of the reply. Epoch ms exceeds 32-bit: parse as double.
+// Strict numeric field parser: rejects null, empty, NaN and trailing junk. Epoch ms exceeds
+// 32-bit, so the caller scales a double for the "*Ms" fields.
+static bool parseNumber(const char *p, double *out) {
+  char *end = NULL;
+  double v = strtod(p, &end);
+  if (end == p || v != v) return false;                 // no digits, or NaN
+  while (*end == ' ' || *end == '\r' || *end == '\n') end++;
+  if (*end != '"' && *end != ',' && *end != '}' && *end != 0) return false;
+  *out = v;
+  return true;
+}
+
+// Last {start, end, change} triple of the reply.
 static bool parseLastBucket(uint32_t *startS, uint32_t *endS, float *kwh) {
   const char *p = rx;
   bool any = false;
   while ((p = strstr(p, "\"start\":")) != NULL) {
     p += 8;
-    double startMs = atof(p);
+    double startMs, endMs, change;
     const char *en = strstr(p, "\"end\":");
     const char *ch = strstr(p, "\"change\":");
     if (!en || !ch) break;
+    if (!parseNumber(p, &startMs) || !parseNumber(en + 6, &endMs) || !parseNumber(ch + 9, &change)) return false;
     if (startS) *startS = (uint32_t)(startMs / 1000.0);
-    if (endS) *endS = (uint32_t)(atof(en + 6) / 1000.0);
-    *kwh = atof(ch + 9);
+    if (endS) *endS = (uint32_t)(endMs / 1000.0);
+    *kwh = (float)change;
     any = true;
     p = ch + 9;
   }
   return any;
 }
 
-static int parseChanges(float *out, int max) {
+// Every bucket's change plus its start, in reply order. Returns -1 on a malformed value.
+static int parseChanges(float *out, uint32_t *starts, int max) {
   int n = 0;
   const char *p = rx;
-  while (n < max && (p = strstr(p, "\"change\":")) != NULL) {
-    out[n++] = atof(p + 9);
-    p += 9;
+  while (n < max && (p = strstr(p, "\"start\":")) != NULL) {
+    double startMs, change;
+    const char *ch = strstr(p, "\"change\":");
+    if (!ch) return -1;
+    if (!parseNumber(p + 8, &startMs) || !parseNumber(ch + 9, &change)) return -1;
+    if (starts) starts[n] = (uint32_t)(startMs / 1000.0);
+    out[n++] = (float)change;
+    p = ch + 9;
   }
   return n;
 }
 
 // Today's total + today's hourly bars for one statistic, as two calls on an open socket.
+// Everything is parsed into locals and published only on success, so a failed fetch can
+// never leave a new total next to the previous bars.
 static bool fetchSeries(WiFiClient &c, const char *entity,
                         uint32_t *startS, uint32_t *endS, float *day,
-                        float *hours, uint8_t *count) {
+                        float *hours, uint32_t *starts, uint8_t *count) {
   char cmd[420];
   char iso[32];
+  uint32_t s = 0, e = 0;
+  float d = 0;
   uint16_t qid = wsNextId++;
   if (wsNextId == 0) wsNextId = 2;    // never 0 or 1, and never repeat
   uint32_t from = nowS > 3 * 86400 ? nowS - 3 * 86400 : 0;
@@ -318,21 +349,21 @@ static bool fetchSeries(WiFiClient &c, const char *entity,
            "\"statistic_ids\":[\"%s\"],\"period\":\"day\",\"types\":[\"change\"]}", qid, iso, entity);
   if (m < 0 || m >= (int)sizeof cmd) { statsErr = "cmd too long"; return false; }
   if (!wsQuery(c, cmd, qid)) return false;
-  if (!parseLastBucket(startS, endS, day)) { statsErr = "no day bucket"; return false; }
+  if (!parseLastBucket(&s, &e, &d)) { statsErr = "no day bucket"; return false; }
   // If the newest day bucket has already ended it is yesterday's: HA has not opened today's
   // yet (it can lag until the first hour closes). Its end is local midnight, so start the
   // hourly window there and sum the bars for the day total.
   bool fromHours = false;
-  if (nowS && *endS <= nowS) {
-    if (nowS - *endS > 25 * 3600UL) { statsErr = "day bucket stale"; return false; }
-    *startS = *endS;
-    *endS = *startS + 25 * 3600UL;   // longest local day (DST fall-back), only guards rollover
-    *day = 0;
+  if (nowS && e <= nowS) {
+    if (nowS - e > 25 * 3600UL) { statsErr = "day bucket stale"; return false; }
+    s = e;
+    e = s + 25 * 3600UL;   // longest local day (DST fall-back), only guards rollover
+    d = 0;
     fromHours = true;
   }
-  if (nowS && *startS > nowS + 60) { statsErr = "day bucket not today"; return false; }
+  if (nowS && s > nowS + 60) { statsErr = "day bucket not today"; return false; }
 
-  isoFromEpoch(*startS, iso, sizeof iso);
+  isoFromEpoch(s, iso, sizeof iso);
   qid = wsNextId++;
   if (wsNextId == 0) wsNextId = 2;
   m = snprintf(cmd, sizeof cmd,
@@ -340,14 +371,24 @@ static bool fetchSeries(WiFiClient &c, const char *entity,
            "\"statistic_ids\":[\"%s\"],\"period\":\"hour\",\"types\":[\"change\"]}", qid, iso, entity);
   if (m < 0 || m >= (int)sizeof cmd) { statsErr = "cmd too long"; return false; }
   if (!wsQuery(c, cmd, qid)) return false;
-  int n = parseChanges(hours, 25);   // a fall-back DST day has 25 local hours
-  if (fromHours) {                   // no day bucket yet: the bars are the only source
-    float sum = 0;
-    for (int i = 0; i < n; i++) sum += hours[i];
-    *day = sum;
+
+  float h[25];
+  uint32_t at[25];
+  int n = parseChanges(h, at, 25);   // a fall-back DST day has 25 local hours
+  if (n < 0) { statsErr = "bad statistics"; return false; }
+  if (fromHours) {
+    if (n == 0) { statsErr = "no data yet"; return false; }   // no day bucket, no bars
+    d = 0;
+    for (int i = 0; i < n; i++) d += h[i];
+  } else if (n == 0) {
+    Serial.printf("note: no hourly buckets for %s yet, day total %.2f\n", entity, d);
   }
-  if (fromHours && n == 0) { statsErr = "no data yet"; return false; }   // no day bucket and no bars: nothing to show
-  if (n == 0) Serial.printf("note: no hourly buckets for %s yet, day total %.2f\n", entity, *day);
+
+  *startS = s;
+  *endS = e;
+  *day = d;
+  memcpy(hours, h, n * sizeof(float));
+  memcpy(starts, at, n * sizeof(uint32_t));
   *count = (uint8_t)n;
   return true;
 }
@@ -358,12 +399,12 @@ bool fetchStats() {
   statsErr = "";
   if (!wsOpen(c)) { c.stop(); return false; }
 
-  bool prod = fetchSeries(c, STAT_PROD, &todayStartS, &todayEndS, &dayKwh, hourKwh, &hourCount);
-  bool cons = fetchSeries(c, STAT_CONS, &consStartS, &consEndS, &consDayKwh, consKwh, &consCount);
+  bool prod = fetchSeries(c, STAT_PROD, &todayStartS, &todayEndS, &dayKwh, hourKwh, hourAt, &hourCount);
+  bool cons = fetchSeries(c, STAT_CONS, &consStartS, &consEndS, &consDayKwh, consKwh, consAt, &consCount);
   c.stop();
 
-  haveStats = prod;
-  haveCons = cons;
+  if (prod) haveStats = true;   // a transient failure keeps the last good series on screen
+  if (cons) haveCons = true;
   if (prod && cons) statsErr = "";
   return prod || cons;
 }
@@ -371,12 +412,12 @@ bool fetchStats() {
 // ---------------------------------------------------------------------- screens
 // The glass is dual-colour: rows 0-15 yellow, 16-63 blue. Text only in the yellow band;
 // nothing is drawn across the seam and nothing is inverted.
-// Right-aligned text in the current font; proportional fonts need measured widths.
+// Right-aligned text; x1 is the left bearing, so aligning by w alone can overrun the edge.
 static void textRight(const char *s, int rightEdge, int baseline) {
   int16_t x1, y1;
   uint16_t w, h;
   oled.getTextBounds(s, 0, 0, &x1, &y1, &w, &h);
-  oled.setCursor(rightEdge - (int)w, baseline);
+  oled.setCursor(rightEdge - (int)(x1 + (int)w - 1), baseline);
   oled.print(s);
 }
 
@@ -478,9 +519,14 @@ static void drawGraph(bool cons) {
 
   float maxv = 0;
   for (uint8_t i = 0; i < n; i++) if (bars[i] > maxv) maxv = bars[i];
+  const uint32_t winStart = cons ? consStartS : todayStartS;
+  const uint32_t *at = cons ? consAt : hourAt;
   const int base = 52, height = 16;
   for (uint8_t i = 0; i < n; i++) {
-    int x = 2 + i * 5;
+    uint32_t rel = at[i] >= winStart ? at[i] - winStart : 0;
+    int hr = (int)(rel / 3600);
+    if (hr < 0 || hr > 24) continue;
+    int x = 2 + hr * 5;
     int h = maxv > 0 ? (int)(height * bars[i] / maxv) : 0;
     if (h < 1 && bars[i] > 0) h = 1;
     if (h > 0) oled.fillRect(x, base - h, 4, h, SSD1306_WHITE);
@@ -597,7 +643,10 @@ void loop() {
     if (first || millis() - lastPower >= POWER_MS) { pollPower(); lastPower = millis(); forceDraw = true; }
     if (first || millis() - lastStats >= STATS_MS) {
       if (nowS == 0) pollPower();             // statistics need a clock for start_time
-      if (!fetchStats()) Serial.printf("stats failed: %s\n", statsErr[0] ? statsErr : "unknown");
+      if (nowS == 0) {                        // never query from a 1970 window
+        statsErr = "no clock";
+        Serial.println("stats skipped: no clock");
+      } else if (!fetchStats()) Serial.printf("stats failed: %s\n", statsErr[0] ? statsErr : "unknown");
       else checkStats();
       lastStats = millis();
       forceDraw = true;

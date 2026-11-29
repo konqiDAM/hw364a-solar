@@ -76,6 +76,9 @@ from it) are git-ignored and hold live credentials.
     ink width: that split captions and could split numbers. Keep captions at or under 127 px
     ink; `band()` warns once on serial above that. Live values fall back 24 -> 18 -> 12 pt,
     graph totals 12 -> 9 pt, when their measured width exceeds 126.
+  - statistics values are parsed strictly (`parseNumber`): a null, `NaN` or junk `change` fails the
+    series instead of becoming 0, and each bar is positioned from its bucket `start`, not its
+    array index, so a missing hour cannot shift later bars.
   - serial self-checks: `house == production + net`, and each series' hourly bars summing
     to its day total. Failures print their reason and keep the last values on screen.
   - `INVERT_DISPLAY` at the top of the sketch switches the panel to inverted video (off by
@@ -105,7 +108,9 @@ from it) are git-ignored and hold live credentials.
   and that epoch is reused as `start_time` for the `period:"hour"` query. If the newest day
   bucket has already ended (the first minutes after local midnight, before HA opens today's)
   its `end` is the midnight boundary: start the hourly window there and sum the bars. Zero
-  hourly buckets is a normal transient at an hour boundary, not an error. The only absolute
+  hourly buckets is a normal transient at an hour boundary and is tolerated when the day
+  bucket is already known. In the fallback path (no day bucket yet) an empty series means
+  there is nothing to show, so the series fails and the screen says `SIN DATOS`. The only absolute
   time is the HTTP `Date:` header, used to ask for "3 days ago". The probe still maps to
   Windows zone id `Romance Standard Time`.
 - Mid-day, statistics only hold elapsed hours: ~22 bars at 22:00 is correct, not a parse
@@ -118,7 +123,7 @@ from it) are git-ignored and hold live credentials.
 
 - **Fixed buffers truncate silently.** The WebSocket auth JSON was built in `auth[160]`;
   a 183-char token was cut mid-string, HA answered `auth_invalid` and all the firmware said
-  was `auth failed`. It is now 320 and the reply is printed (server text only, never the
+  was `auth failed`. It is now 384 and the reply is printed (server text only, never the
   token). The same trap exists in `body[1400]` (states reply) and `rx[4096]` (one
   statistics reply): too small means dropped bytes, not an error. Size a buffer, then check
   the build.
@@ -132,6 +137,9 @@ from it) are git-ignored and hold live credentials.
   the expected output and the sum still matches the day total.
 
 ## Working rules
+
+- License is GPL-3.0-or-later (`LICENSE`). Keep it compatible: no new dependency that is not
+  GPL-compatible, and do not strip the license from the sketch header.
 
 - Verify with a real `.\arduino.ps1 compile` before claiming success; a flash/IRAM
   overflow only shows up there.

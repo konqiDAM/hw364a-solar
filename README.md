@@ -245,3 +245,11 @@ values disagree by more than 0.05 kW.
 - **Grid totals.** `net` import/export today is still PC-only (`ha-probe.ps1 -Stats`).
 - No config portal, no NTP clock, no OTA. The only clock is the `Date:` header of an HTTP
   reply, which is enough to ask for "3 days ago" and nothing more.
+
+## License
+
+GPL-3.0-or-later. The full text is in [LICENSE](LICENSE).
+
+© 2026 konqiDAM. This program is distributed in the hope that it will be useful, but
+WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the license for details.
