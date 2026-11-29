@@ -346,7 +346,8 @@ static bool fetchSeries(WiFiClient &c, const char *entity,
     for (int i = 0; i < n; i++) sum += hours[i];
     *day = sum;
   }
-  if (n == 0) Serial.printf("note: no hourly buckets for %s yet, total %.2f from the day bucket\n", entity, *day);
+  if (fromHours && n == 0) { statsErr = "no data yet"; return false; }   // no day bucket and no bars: nothing to show
+  if (n == 0) Serial.printf("note: no hourly buckets for %s yet, day total %.2f\n", entity, *day);
   *count = (uint8_t)n;
   return true;
 }
@@ -558,6 +559,7 @@ void pollPower() {
 void setup() {
   Serial.begin(115200);
   Wire.begin(14, 12);
+  oled.setTextWrap(false);   // we place every string ourselves; GFX wrapping splits numbers
   if (!oled.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
     Serial.println("SSD1306 not found at 0x3C - check SDA=GPIO14/SCL=GPIO12");
     return;
@@ -565,7 +567,6 @@ void setup() {
 #if INVERT_DISPLAY
   oled.invertDisplay(true);
 #endif
-  oled.setTextWrap(false);   // we place every string ourselves; GFX wrapping splits numbers
   oled.ssd1306_command(0x81);   // contrast: default 0xCF, max is 0xFF
   oled.ssd1306_command(0xFF);
   oled.clearDisplay();

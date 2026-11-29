@@ -14,7 +14,8 @@ UI is Spanish (`CONSUMO` consumption, `IMPORT` / `EXPORT` grid direction).
 
 Text uses Adafruit's built-in **FreeSansBold** fonts rather than the 5x7 bitmap: 9 pt for the
 captions (13 px tall) and 24 pt for the live numbers. They are proportional, so alignment is
-measured with `getTextBounds()` with text wrapping disabled. Numbers fall back 24 -> 18 -> 12 pt\nwhen a value is too wide, and graph totals 12 -> 9 pt.
+measured with `getTextBounds()` with text wrapping disabled. Numbers fall back 24 -> 18 -> 12 pt
+when a value is too wide, and graph totals 12 -> 9 pt.
 
 ## What the numbers mean
 
