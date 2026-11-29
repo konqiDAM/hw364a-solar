@@ -53,17 +53,19 @@ from it) are git-ignored and hold live credentials.
 
 - One sketch per folder, folder name == `.ino` name.
 - `firmware/HW364A_Hello/` — minimal OLED hello world; useful to prove wiring/toolchain.
-- `firmware/HW364A_Solar/` — the real sketch, two screens flipping every 8 s.
+- `firmware/HW364A_Solar/` — the real sketch, three screens flipping every 8 s.
   - live: 3 REST `GET /api/states/<entity>` per 60 s, Bearer token, one
     `"state":"<number>"` field extracted by substring (deliberately no JSON library),
     production at text size 3, `STALE` after 3 minutes without a good read, Wi-Fi
     reconnect each loop.
-  - today: today's total plus 24 hourly bars from `recorder/statistics_during_period`,
-    every 15 minutes over a hand-rolled `ws://` client on 8123 (deliberately no WebSocket
-    library).
-  - one serial self-check per screen: `house == production + net`, and the hourly bars
-    summing to the day total. Failures print their reason and keep the last values on
-    screen.
+  - production and consumption graphs: today's total plus up to 25 hourly bars per series
+    from `recorder/statistics_during_period`, every 15 minutes over a hand-rolled `ws://`
+    client on 8123 (deliberately no WebSocket library). One socket, four queries; the
+    command `id` must increase per connection or HA answers `id_reuse`.
+  - serial self-checks: `house == production + net`, and each series' hourly bars summing
+    to its day total. Failures print their reason and keep the last values on screen.
+  - `INVERT_DISPLAY` at the top of the sketch switches the panel to inverted video; the
+    SSD1306 is 1-bit, so that is the only "colour" knob.
 - `tools/ha-probe.ps1` — PC-side probe, REST live kW, `-Stats` adds today's kWh and hourly
   bars via `recorder/statistics_during_period` over WebSocket. It reads the env file
   itself. Keep it token-silent and keep the non-zero exit on failure.
@@ -77,8 +79,8 @@ from it) are git-ignored and hold live credentials.
 ## Current state and known limits
 
 - Both sketches compile. `HW364A_Solar` was built, flashed and verified against live HA
-  (2026-11-29): flash 270776 B (~26% of 1 MB), IRAM code 28231 B, total IRAM
-  60999/65536 (~93%), static RAM ~36 KB of 80 KB. IRAM is the binding constraint and does
+  (2026-11-29): flash 271704 B (~26% of 1 MB), IRAM code 28231 B, total IRAM
+  60999/65536 (~93%), static RAM 37188 B of 80 KB. IRAM is the binding constraint and does
   not change when Wi-Fi connects.
 - `*_energy_*_today` sensors are lifetime counters, **not** today's energy. The today screen
   uses statistics deltas over WebSocket instead. Do not "just display the today sensor" —

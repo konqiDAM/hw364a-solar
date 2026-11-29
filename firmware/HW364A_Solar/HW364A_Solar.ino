@@ -17,7 +17,11 @@ const char *ENTITY = "sensor.placassolares_envoy_122126089782_";
 const char *SENSOR[3] = {"current_power_production",       // solar now
                          "current_power_consumption",      // house now
                          "current_net_power_consumption"}; // + import, - export
-const char *STAT_ENTITY = "sensor.placassolares_envoy_122126089782_energy_production_today";
+const char *STAT_PROD = "sensor.placassolares_envoy_122126089782_energy_production_today";
+const char *STAT_CONS = "sensor.placassolares_envoy_122126089782_energy_consumption_today";
+
+// The panel is monochrome: 1 = inverted video (light theme). See README.
+#define INVERT_DISPLAY 0
 
 const uint32_t POWER_MS = 60000;     // REST poll; Envoy updates once a minute
 const uint32_t STATS_MS = 900000;    // statistics are hourly data, 15 min is plenty
@@ -36,6 +40,12 @@ float dayKwh = 0;
 bool haveStats = false;
 uint32_t todayStartS = 0;
 uint32_t todayEndS = 0;
+float consKwh[25];
+uint8_t consCount = 0;
+float consDayKwh = 0;
+bool haveCons = false;
+uint32_t consStartS = 0;
+uint32_t consEndS = 0;
 const char *statsErr = "";
 uint32_t nowS = 0;                   // UTC seconds, from the last HTTP Date header
 
@@ -240,12 +250,23 @@ static bool wsOpen(WiFiClient &c) {
   return true;
 }
 
-// Sends one statistics command and leaves the replied JSON in rx.
-static bool wsQuery(WiFiClient &c, const char *cmd) {
+static uint16_t wsNextId = 2;   // HA requires strictly increasing ids per connection
+
+// Sends one statistics command and waits for the reply carrying that id.
+static bool wsQuery(WiFiClient &c, const char *cmd, uint16_t id) {
   wsSend(c, cmd);
-  uint32_t deadline = millis() + TIMEOUT_MS;
-  if (!wsRead(c, deadline)) { if (!statsErr[0]) statsErr = "no reply"; return false; }   // keep "reply too big"
-  if (!strstr(rx, "\"success\":true")) { statsErr = "query failed"; return false; }
+  char want[18];
+  snprintf(want, sizeof want, "\"id\":%u,", id);
+  for (int tries = 0; tries < 5; tries++) {
+    if (!wsRead(c, millis() + TIMEOUT_MS)) { if (!statsErr[0]) statsErr = "no reply"; return false; }
+    if (strstr(rx, want)) break;
+    if (!strstr(rx, "\"type\":\"event\"")) { if (!statsErr[0]) statsErr = "no reply"; return false; }
+  }
+  if (!strstr(rx, "\"success\":true")) {
+    Serial.printf("ws query failed: %.140s\n", rx);   // server text only
+    statsErr = "query failed";
+    return false;
+  }
   return true;
 }
 
@@ -278,44 +299,54 @@ static int parseChanges(float *out, int max) {
   return n;
 }
 
-// Today's total + today's hourly bars, in two statistics calls.
+// Today's total + today's hourly bars for one statistic, as two calls on an open socket.
+static bool fetchSeries(WiFiClient &c, const char *entity,
+                        uint32_t *startS, uint32_t *endS, float *day,
+                        float *hours, uint8_t *count) {
+  char cmd[420];
+  char iso[32];
+  uint16_t qid = wsNextId++;
+  if (wsNextId == 0) wsNextId = 2;    // never 0 or 1, and never repeat
+  uint32_t from = nowS > 3 * 86400 ? nowS - 3 * 86400 : 0;
+  isoFromEpoch(from, iso, sizeof iso);
+  int m = snprintf(cmd, sizeof cmd,
+           "{\"id\":%u,\"type\":\"recorder/statistics_during_period\",\"start_time\":\"%s\","
+           "\"statistic_ids\":[\"%s\"],\"period\":\"day\",\"types\":[\"change\"]}", qid, iso, entity);
+  if (m < 0 || m >= (int)sizeof cmd) { statsErr = "cmd too long"; return false; }
+  if (!wsQuery(c, cmd, qid)) return false;
+  if (!parseLastBucket(startS, endS, day)) { statsErr = "no day bucket"; return false; }
+  // A day bucket that has already ended is yesterday's: just after local midnight the
+  // recorder may not have opened today's yet. Costs one "no stats" cycle around 00:00.
+  if (nowS && (*endS <= nowS || *startS > nowS + 60)) { statsErr = "day bucket not today"; return false; }
+
+  isoFromEpoch(*startS, iso, sizeof iso);
+  qid = wsNextId++;
+  if (wsNextId == 0) wsNextId = 2;
+  m = snprintf(cmd, sizeof cmd,
+           "{\"id\":%u,\"type\":\"recorder/statistics_during_period\",\"start_time\":\"%s\","
+           "\"statistic_ids\":[\"%s\"],\"period\":\"hour\",\"types\":[\"change\"]}", qid, iso, entity);
+  if (m < 0 || m >= (int)sizeof cmd) { statsErr = "cmd too long"; return false; }
+  if (!wsQuery(c, cmd, qid)) return false;
+  int n = parseChanges(hours, 25);   // a fall-back DST day has 25 local hours
+  if (n <= 0) { statsErr = "no buckets"; return false; }
+  *count = (uint8_t)n;
+  return true;
+}
+
+// Today's production and consumption: one socket, four small statistics calls.
 bool fetchStats() {
   WiFiClient c;
   statsErr = "";
   if (!wsOpen(c)) { c.stop(); return false; }
 
-  char cmd[420];
-  char iso[32];
-  uint32_t from = nowS > 3 * 86400 ? nowS - 3 * 86400 : 0;
-  isoFromEpoch(from, iso, sizeof iso);
-  int m = snprintf(cmd, sizeof cmd,
-           "{\"id\":2,\"type\":\"recorder/statistics_during_period\",\"start_time\":\"%s\","
-           "\"statistic_ids\":[\"%s\"],\"period\":\"day\",\"types\":[\"change\"]}", iso, STAT_ENTITY);
-  if (m < 0 || m >= (int)sizeof cmd) { statsErr = "cmd too long"; c.stop(); return false; }
-  if (!wsQuery(c, cmd)) { c.stop(); return false; }
-  if (!parseLastBucket(&todayStartS, &todayEndS, &dayKwh)) { statsErr = "no day bucket"; c.stop(); return false; }
-  // A day bucket that has already ended is yesterday's: just after local midnight the
-  // recorder may not have opened today's yet. Costs one "no stats" cycle around 00:00.
-  if (nowS && (todayEndS <= nowS || todayStartS > nowS + 60)) {
-    statsErr = "day bucket not today";
-    c.stop();
-    return false;
-  }
-
-  isoFromEpoch(todayStartS, iso, sizeof iso);
-  m = snprintf(cmd, sizeof cmd,
-           "{\"id\":3,\"type\":\"recorder/statistics_during_period\",\"start_time\":\"%s\","
-           "\"statistic_ids\":[\"%s\"],\"period\":\"hour\",\"types\":[\"change\"]}", iso, STAT_ENTITY);
-  if (m < 0 || m >= (int)sizeof cmd) { statsErr = "cmd too long"; c.stop(); return false; }
-  if (!wsQuery(c, cmd)) { c.stop(); return false; }
-  int n = parseChanges(hourKwh, 25);   // a fall-back DST day has 25 local hours
+  bool prod = fetchSeries(c, STAT_PROD, &todayStartS, &todayEndS, &dayKwh, hourKwh, &hourCount);
+  bool cons = fetchSeries(c, STAT_CONS, &consStartS, &consEndS, &consDayKwh, consKwh, &consCount);
   c.stop();
 
-  if (n <= 0) { statsErr = "no buckets"; return false; }
-  hourCount = (uint8_t)n;
-  haveStats = true;
-  statsErr = "";
-  return true;
+  haveStats = prod;
+  haveCons = cons;
+  if (prod && cons) statsErr = "";
+  return prod || cons;
 }
 
 // ---------------------------------------------------------------------- screens
@@ -368,22 +399,29 @@ static void drawLive() {
   oled.display();
 }
 
-static void drawGraph() {
+static void drawGraph(bool cons) {
   oled.clearDisplay();
   oled.setTextColor(SSD1306_WHITE);
   oled.setTextSize(1);
 
+  bool have = cons ? haveCons : haveStats;
+  uint32_t startS = cons ? consStartS : todayStartS;
+  uint32_t endS = cons ? consEndS : todayEndS;
+  float total = cons ? consDayKwh : dayKwh;
+  const float *bars = cons ? consKwh : hourKwh;
+  uint8_t n = cons ? consCount : hourCount;
+
   // data is only "today" while the day bucket is still open; after midnight it is yesterday's
-  bool rolled = haveStats && nowS && todayEndS && nowS >= todayEndS;
-  bool ok = haveStats && !rolled;
+  bool rolled = have && nowS && endS && nowS >= endS;
+  bool ok = have && !rolled;
 
   char title[22];
-  if (ok) snprintf(title, sizeof title, "TODAY %5.2f kWh", dayKwh);
-  else snprintf(title, sizeof title, "TODAY  --   ");
+  if (ok) snprintf(title, sizeof title, "%s %5.2f kWh", cons ? "USED" : "SOLAR", total);
+  else snprintf(title, sizeof title, "%s  --   ", cons ? "USED" : "SOLAR");
   oled.setCursor(0, 0);
   oled.print(title);
   oled.setCursor(114, 0);   // 2 glyphs, clear of the title
-  oled.print("P1");
+  oled.print(cons ? "P3" : "P2");
 
   if (!ok) {
     oled.setCursor(0, 28);
@@ -393,16 +431,16 @@ static void drawGraph() {
   }
 
   float maxv = 0;
-  for (uint8_t i = 0; i < hourCount; i++) if (hourKwh[i] > maxv) maxv = hourKwh[i];
+  for (uint8_t i = 0; i < n; i++) if (bars[i] > maxv) maxv = bars[i];
   const int base = 52, height = 34;
-  for (uint8_t i = 0; i < hourCount; i++) {
+  for (uint8_t i = 0; i < n; i++) {
     int x = 2 + i * 5;
-    int h = maxv > 0 ? (int)(height * hourKwh[i] / maxv) : 0;
-    if (h < 1 && hourKwh[i] > 0) h = 1;
+    int h = maxv > 0 ? (int)(height * bars[i] / maxv) : 0;
+    if (h < 1 && bars[i] > 0) h = 1;
     if (h > 0) oled.fillRect(x, base - h, 4, h, SSD1306_WHITE);
     oled.drawPixel(x + 1, base + 1, SSD1306_WHITE);   // hour tick
   }
-  for (uint8_t i = 0; i < hourCount; i += 6) {        // 00,06,12,18 (+24 on a 25-hour day)
+  for (uint8_t i = 0; i < n; i += 6) {                // 00,06,12,18 (+24 on a 25-hour day)
     if (2 + i * 5 + 12 > 128) break;                  // a 2-glyph label would clip
     char lbl[3];
     snprintf(lbl, sizeof lbl, "%02u", i);
@@ -414,7 +452,7 @@ static void drawGraph() {
 
 void draw() {
   if (screen == 0) drawLive();
-  else drawGraph();
+  else drawGraph(screen == 2);
 }
 
 // self-checks: house == production + net; hourly bars must add up to the day total
@@ -428,16 +466,21 @@ void checkPower() {
                 kw[0], kw[1], kw[2], drift, drift <= 0.05 ? "OK" : "WARN");
 }
 
-void checkStats() {
-  bool rolled = haveStats && nowS && todayEndS && nowS >= todayEndS;
-  if (!haveStats || rolled) {
-    Serial.printf("stats failed: %s\n", rolled ? "day rolled over" : (statsErr[0] ? statsErr : "unknown"));
+void checkSeries(const char *name, bool have, uint32_t endS, float total, const float *bars, uint8_t n) {
+  bool rolled = have && nowS && endS && nowS >= endS;
+  if (!have || rolled) {
+    Serial.printf("%s failed: %s\n", name, rolled ? "day rolled over" : (statsErr[0] ? statsErr : "unknown"));
     return;
   }
   float sum = 0;
-  for (uint8_t i = 0; i < hourCount; i++) sum += hourKwh[i];
-  Serial.printf("stats day %.2f kWh  %u bars  sum %.2f  %s\n", dayKwh, hourCount, sum,
-                fabsf(sum - dayKwh) <= 0.1 ? "OK" : "WARN");
+  for (uint8_t i = 0; i < n; i++) sum += bars[i];
+  Serial.printf("%s day %.2f kWh  %u bars  sum %.2f  %s\n", name, total, n, sum,
+                fabsf(sum - total) <= 0.1 ? "OK" : "WARN");
+}
+
+void checkStats() {
+  checkSeries("prod", haveStats, todayEndS, dayKwh, hourKwh, hourCount);
+  checkSeries("cons", haveCons, consEndS, consDayKwh, consKwh, consCount);
 }
 
 // ------------------------------------------------------------------------ setup
@@ -469,6 +512,9 @@ void setup() {
     Serial.println("SSD1306 not found at 0x3C - check SDA=GPIO14/SCL=GPIO12");
     return;
   }
+#if INVERT_DISPLAY
+  oled.invertDisplay(true);
+#endif
   oled.clearDisplay();
   oled.setTextSize(1);
   oled.setTextColor(SSD1306_WHITE);
@@ -502,7 +548,7 @@ void loop() {
       lastStats = millis();
       forceDraw = true;
     }
-    if (first || millis() - lastFlip >= FLIP_MS) { screen ^= 1; lastFlip = millis(); forceDraw = true; }
+    if (first || millis() - lastFlip >= FLIP_MS) { screen = (screen + 1) % 3; lastFlip = millis(); forceDraw = true; }
   }
   first = false;
 
