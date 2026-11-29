@@ -350,59 +350,64 @@ bool fetchStats() {
 }
 
 // ---------------------------------------------------------------------- screens
+// The panel's top 16 rows are yellow and the rest blue. Every screen therefore starts
+// with an inverted header bar in that band, so nothing is ever split across the seam.
+static void header(const char *label, const char *value) {
+  oled.fillRect(0, 0, 128, 16, SSD1306_WHITE);
+  oled.setTextColor(SSD1306_BLACK);
+  oled.setTextSize(1);
+  oled.setCursor(2, 4);
+  oled.print(label);
+  oled.setTextSize(2);
+  oled.setCursor(126 - 12 * (int)strlen(value), 0);
+  oled.print(value);
+  oled.setTextColor(SSD1306_WHITE);
+  oled.setTextSize(1);            // callers draw size-1 labels next; don't leak size 2
+}
+
+// A number as large as fits next to its 4-char label: size 3, or size 2 if it is wide.
+static void bigValue(const char *s, int top) {
+  int len = (int)strlen(s);
+  int size = (18 * len <= 96) ? 3 : 2;
+  oled.setTextSize(size);
+  oled.setCursor(126 - 6 * size * len, top + (size == 3 ? 0 : 4));
+  oled.print(s);
+  oled.setTextSize(1);
+}
+
 static void ageText(char *out, size_t n) {
-  if (lastOkMs == 0) { snprintf(out, n, "no data"); return; }
+  if (lastOkMs == 0) { snprintf(out, n, "SIN DATOS"); return; }
   uint32_t ms = millis() - lastOkMs;
-  if (ms > STALE_MS) snprintf(out, n, "STALE");
+  if (ms > STALE_MS) snprintf(out, n, "OBSOLETO");
   else if (ms < 60000) snprintf(out, n, "%lus", (unsigned long)(ms / 1000));
   else snprintf(out, n, "%lum", (unsigned long)(ms / 60000));
 }
 
 static void drawLive() {
-  char v[10], age[9];
+  char v[10], age[10];
   oled.clearDisplay();
-  oled.setTextColor(SSD1306_WHITE);
 
-  // rows: title 0-7, solar 10-33, house 32-47, grid 48-63 (64 px total, nothing clipped)
-  oled.setTextSize(1);
-  oled.setCursor(0, 0);
-  oled.print("SOLAR");
   ageText(age, sizeof age);
-  oled.setCursor(128 - 6 * (int)strlen(age), 0);   // right aligned
-  oled.print(age);
-
   dtostrf(fetched[0] ? kw[0] : 0, 0, 2, v);
-  oled.setTextSize(3);
-  oled.setCursor(0, 10);
-  oled.print(fetched[0] ? v : "--");
-  oled.setTextSize(1);
-  oled.setCursor(18 * (int)strlen(fetched[0] ? v : "--") + 4, 18);   // after the size-3 number
-  oled.print("kW");
+  header(age, fetched[0] ? v : "--");          // yellow band: age + production
 
+  // blue area: two big rows with a small label
   dtostrf(fetched[1] ? kw[1] : 0, 0, 2, v);
-  oled.setTextSize(1);
-  oled.setCursor(0, 36);
-  oled.print("HOUSE");
-  oled.setTextSize(2);
-  oled.setCursor(126 - 12 * (int)strlen(fetched[1] ? v : "--"), 32);
-  oled.print(fetched[1] ? v : "--");
+  oled.setCursor(0, 24);
+  oled.print("CASA");
+  bigValue(fetched[1] ? v : "--", 16);
 
-  // grid sign carries the direction: + importing, - exporting
+  // grid sign carries the direction: + importando, - exportando
   dtostrf(fetched[2] ? kw[2] : 0, 0, 2, v);
   if (v[0] != '-') { memmove(v + 1, v, strlen(v) + 1); v[0] = '+'; }
-  oled.setTextSize(1);
-  oled.setCursor(0, 52);
-  oled.print("GRID");
-  oled.setTextSize(2);
-  oled.setCursor(126 - 12 * (int)strlen(fetched[2] ? v : "--"), 48);
-  oled.print(fetched[2] ? v : "--");
+  oled.setCursor(0, 48);
+  oled.print("RED");
+  bigValue(fetched[2] ? v : "--", 40);
   oled.display();
 }
 
 static void drawGraph(bool cons) {
   oled.clearDisplay();
-  oled.setTextColor(SSD1306_WHITE);
-  oled.setTextSize(1);
 
   bool have = cons ? haveCons : haveStats;
   uint32_t startS = cons ? consStartS : todayStartS;
@@ -415,17 +420,13 @@ static void drawGraph(bool cons) {
   bool rolled = have && nowS && endS && nowS >= endS;
   bool ok = have && !rolled;
 
-  char title[22];
-  if (ok) snprintf(title, sizeof title, "%s %5.2f kWh", cons ? "USED" : "SOLAR", total);
-  else snprintf(title, sizeof title, "%s  --   ", cons ? "USED" : "SOLAR");
-  oled.setCursor(0, 0);
-  oled.print(title);
-  oled.setCursor(114, 0);   // 2 glyphs, clear of the title
-  oled.print(cons ? "P3" : "P2");
+  char val[10];
+  dtostrf(ok ? total : 0, 0, 2, val);
+  header(cons ? "CONSUMO" : "SOLAR", ok ? val : "--");
 
   if (!ok) {
     oled.setCursor(0, 28);
-    oled.print(rolled ? "day rolled over" : (statsErr[0] ? statsErr : "no stats"));
+    oled.print(rolled ? "CAMBIO DE DIA" : "SIN DATOS");
     oled.display();
     return;
   }
@@ -519,7 +520,7 @@ void setup() {
   oled.setTextSize(1);
   oled.setTextColor(SSD1306_WHITE);
   oled.setCursor(0, 0);
-  oled.print("solar starting");
+  oled.print("INICIANDO");
   oled.display();
 
   WiFi.mode(WIFI_STA);
