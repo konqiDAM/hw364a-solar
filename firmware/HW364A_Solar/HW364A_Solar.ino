@@ -9,6 +9,9 @@
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
+#include <Fonts/FreeSansBold9pt7b.h>
+#include <Fonts/FreeSansBold12pt7b.h>
+#include <Fonts/FreeSansBold24pt7b.h>
 #include "config.h"
 
 Adafruit_SSD1306 oled(128, 64, &Wire, -1);
@@ -25,7 +28,7 @@ const char *STAT_CONS = "sensor.placassolares_envoy_122126089782_energy_consumpt
 
 const uint32_t POWER_MS = 60000;     // REST poll; Envoy updates once a minute
 const uint32_t STATS_MS = 900000;    // statistics are hourly data, 15 min is plenty
-const uint32_t FLIP_MS = 6000;       // screen rotation: 5 screens, 30 s cycle
+const uint32_t FLIP_MS = 8000;       // screen rotation: 5 screens, 40 s cycle
 const uint32_t STALE_MS = 180000;    // distrust a power reading older than 3 min
 const uint32_t TIMEOUT_MS = 5000;
 
@@ -352,21 +355,21 @@ bool fetchStats() {
 // ---------------------------------------------------------------------- screens
 // The glass is dual-colour: rows 0-15 yellow, 16-63 blue. Text only in the yellow band;
 // nothing is drawn across the seam and nothing is inverted.
-static void band(const char *label, const char *right) {
-  oled.setTextColor(SSD1306_WHITE);
-  oled.setTextSize(1);
-  oled.setCursor(0, 4);
-  oled.print(label);
-  if (right && right[0]) {
-    oled.setCursor(126 - 6 * (int)strlen(right), 4);
-    oled.print(right);
-  }
+// Right-aligned text in the current font; proportional fonts need measured widths.
+static void textRight(const char *s, int rightEdge, int baseline) {
+  int16_t x1, y1;
+  uint16_t w, h;
+  oled.getTextBounds(s, 0, 0, &x1, &y1, &w, &h);
+  oled.setCursor(rightEdge - (int)w, baseline);
+  oled.print(s);
 }
 
-// Largest size in 1..maxSize whose glyph run and height fit the blue area.
-static int pickSize(int len, int maxSize) {
-  for (int s = maxSize; s > 1; s--) if (6 * s * len <= 124 && 8 * s <= 46) return s;
-  return 1;
+static void band(const char *label) {
+  oled.setFont(&FreeSansBold9pt7b);
+  oled.setTextColor(SSD1306_WHITE);
+  oled.setCursor(0, 13);
+  oled.print(label);
+  oled.setFont(NULL);
 }
 
 static void ageText(char *out, size_t n) {
@@ -379,10 +382,12 @@ static void ageText(char *out, size_t n) {
 
 static void drawLive(uint8_t idx) {
   static const char *NAME[3] = {"SOLAR kW", "CASA kW", "RED kW"};
-  char v[10], age[10];
+  char v[10];
 
-  ageText(age, sizeof age);
-  band(NAME[idx], age);
+  // the caption owns the band; when data is unusable it says so instead of adding a marker
+  bool stale = lastOkMs == 0 || millis() - lastOkMs > STALE_MS;
+  const char *cap = !fetched[idx] ? "SIN DATOS" : (stale ? "OBSOLETO" : NAME[idx]);
+  band(cap);
 
   dtostrf(fetched[idx] ? kw[idx] : 0, 0, 2, v);
   if (idx == 2 && v[0] != '-') {                     // grid sign: + importando, - exportando
@@ -390,20 +395,18 @@ static void drawLive(uint8_t idx) {
     v[0] = '+';
   }
   const char *shown = fetched[idx] ? v : "--";
-  int len = (int)strlen(shown);
-  int size = pickSize(len, idx == 2 ? 4 : 5);        // RED keeps room for its word
-  int y = 16 + (48 - 8 * size) / 2;
-  if (idx == 2) y = 17;
-  oled.setTextSize(size);
-  oled.setCursor(126 - 6 * size * len, y);
-  oled.print(shown);
+
+  oled.setFont(&FreeSansBold24pt7b);
+  textRight(shown, 126, idx == 2 ? 44 : 52);
+  oled.setFont(NULL);
 
   if (idx == 2) {
-    oled.setTextSize(1);
-    const char *dir = !fetched[2] ? "" : (fabsf(kw[2]) < 0.05 ? "EQUILIBRADO"
-                                        : (kw[2] > 0 ? "IMPORTANDO" : "EXPORTANDO"));
-    oled.setCursor(126 - 6 * (int)strlen(dir), 50);
-    oled.print(dir);
+    // short words: IMPORTANDO/EXPORTANDO are ~126 px at this size, too tight to risk
+    const char *dir = !fetched[2] ? "" : (fabsf(kw[2]) < 0.05 ? "CERO"
+                                        : (kw[2] > 0 ? "IMPORTA" : "EXPORTA"));
+    oled.setFont(&FreeSansBold9pt7b);
+    textRight(dir, 126, 62);
+    oled.setFont(NULL);
   }
   oled.display();
 }
@@ -422,21 +425,22 @@ static void drawGraph(bool cons) {
   bool rolled = have && nowS && endS && nowS >= endS;
   bool ok = have && !rolled;
 
-  band(cons ? "CONSUMO HOY" : "SOLAR HOY", NULL);
+  band(cons ? "CONSUMO HOY" : "SOLAR HOY");
 
   if (!ok) {
-    oled.setTextSize(1);
-    oled.setCursor(0, 28);
+    oled.setFont(&FreeSansBold9pt7b);
+    oled.setCursor(0, 40);
     oled.print(rolled ? "CAMBIO DE DIA" : "SIN DATOS");
+    oled.setFont(NULL);
     oled.display();
     return;
   }
 
   char totalTxt[14];
   snprintf(totalTxt, sizeof totalTxt, "%.2f kWh", total);
-  oled.setTextSize(2);
-  oled.setCursor(126 - 12 * (int)strlen(totalTxt), 16);
-  oled.print(totalTxt);
+  oled.setFont(&FreeSansBold12pt7b);
+  textRight(totalTxt, 126, 31);        // ink ~18..31, bars start below
+  oled.setFont(NULL);
 
   float maxv = 0;
   for (uint8_t i = 0; i < n; i++) if (bars[i] > maxv) maxv = bars[i];
@@ -527,6 +531,8 @@ void setup() {
 #if INVERT_DISPLAY
   oled.invertDisplay(true);
 #endif
+  oled.ssd1306_command(0x81);   // contrast: default 0xCF, max is 0xFF
+  oled.ssd1306_command(0xFF);
   oled.clearDisplay();
   oled.setTextSize(1);
   oled.setTextColor(SSD1306_WHITE);

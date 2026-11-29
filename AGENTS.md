@@ -64,9 +64,13 @@ from it) are git-ignored and hold live credentials.
     over a hand-rolled `ws://` client on 8123 (deliberately no WebSocket library). One
     socket, four queries; the command `id` must increase per connection or HA answers
     `id_reuse`.
-  - five screens, 6 s each (30 s cycle).
+  - five screens, 8 s each (40 s cycle).
   - on-screen text is Spanish (`CASA`, `RED`, `CONSUMO`, `OBSOLETO`, `SIN DATOS`,
-    `CAMBIO DE DIA`, `IMPORTANDO`, `EXPORTANDO`); serial diagnostics stay English.
+    `CAMBIO DE DIA`, `IMPORTA`, `EXPORTA`, `CERO`); serial diagnostics stay English.
+  - text uses FreeSansBold 9 pt (captions) and 24 pt (live numbers), 12 pt for graph
+    totals. They are proportional: right-align with `getTextBounds()`, never `strlen*6`.
+    Measured widths: `CONSUMO HOY` 127 px, `SOLAR kW` 94, `+0.67` 113, `18.95 kWh` 114 at
+    12 pt. Nothing may grow without re-measuring.
   - serial self-checks: `house == production + net`, and each series' hourly bars summing
     to its day total. Failures print their reason and keep the last values on screen.
   - `INVERT_DISPLAY` at the top of the sketch switches the panel to inverted video (off by
@@ -85,8 +89,8 @@ from it) are git-ignored and hold live credentials.
 ## Current state and known limits
 
 - Both sketches compile. `HW364A_Solar` was built, flashed and verified against live HA
-  (2026-11-29): flash 271784 B (~26% of 1 MB), IRAM code 28231 B, total IRAM
-  60999/65536 (~93%), static RAM 37284 B of 80 KB. IRAM is the binding constraint and does
+  (2026-11-29): flash 286456 B (~27% of 1 MB), IRAM code 28231 B, total IRAM
+  60999/65536 (~93%), static RAM 37272 B of 80 KB. IRAM is the binding constraint and does
   not change when Wi-Fi connects.
 - `*_energy_*_today` sensors are lifetime counters, **not** today's energy. The today screen
   uses statistics deltas over WebSocket instead. Do not "just display the today sensor" —

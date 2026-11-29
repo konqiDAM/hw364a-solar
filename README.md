@@ -6,11 +6,15 @@ instance on the same LAN.
 The board is a cheap **ESP8266 ESP-12F** (sold as HW-364A) with an SSD1306 128x64 OLED
 soldered on. Firmware polls three Home Assistant sensors once a minute for live production,
 house consumption and grid import/export, and every 15 minutes pulls today's energy
-statistics over a WebSocket. Five screens rotate every 6 s, one fact per screen.
+statistics over a WebSocket. Five screens rotate every 8 s, one fact per screen.
 
-The glass is dual-colour: rows 0-15 are **yellow**, 16-63 blue. The band is used as a plain
-caption line (no inverted bar), and nothing is drawn across the seam. The UI is Spanish
-(`CASA` house, `RED` grid, `CONSUMO` consumption).
+The glass is dual-colour: rows 0-15 are **yellow**, 16-63 blue. The band is a plain caption
+line (no inverted bar, no `kW` marker of its own), and nothing is drawn across the seam. The
+UI is Spanish (`CASA` house, `RED` grid, `CONSUMO` consumption).
+
+Text uses Adafruit's built-in **FreeSansBold** fonts rather than the 5x7 bitmap: 9 pt for the
+captions (13 px tall) and 24 pt for the live numbers. They are proportional, so alignment is
+measured with `getTextBounds()`.
 
 ## What the numbers mean
 
@@ -21,41 +25,42 @@ accumulated since local midnight.
 |---|---|
 | `SOLAR kW` | What the panels are producing right now |
 | `CASA kW` | What the house is drawing right now |
-| `RED kW` | Net flow at the meter: `+` importing (buying), `−` exporting, `EQUILIBRADO` near zero |
+| `RED kW` | Net flow at the meter: `+` importing, `−` exporting, `CERO` near zero |
 | `SOLAR HOY` | Energy produced since 00:00 today |
 | `CONSUMO HOY` | Energy consumed since 00:00 today |
 
-So `CONSUMO HOY 18.95` means the house has used 18.95 kWh today, roughly one normal day of
-oven, water heater and background load. If `SOLAR HOY` is lower than `CONSUMO HOY`, the
+So `CONSUMO HOY 18.95 kWh` means the house has used 18.95 kWh today, roughly one normal day
+of oven, water heater and background load. If `SOLAR HOY` is lower than `CONSUMO HOY`, the
 difference came from the grid.
 
 ```
-SOLAR kW                 CASA kW                  RED kW
-+------------------+     +------------------+     +------------------+
-|SOLAR kW      34s |     |CASA kW       34s |     |RED kW        34s |
-|                  |     |                  |     |     +0.67        |
-|      0.02        |     |      0.69        |     |   IMPORTANDO     |
-+------------------+     +------------------+     +------------------+
+SOLAR kW                CASA kW                 RED kW
++------------------+    +------------------+    +------------------+
+|SOLAR kW          |    |CASA kW           |    |RED kW            |
+|                  |    |                  |    |                  |
+|            0.02  |    |            0.69  |    |          +0.67   |
+|                  |    |                  |    |          IMPORTA |
++------------------+    +------------------+    +------------------+
 
-SOLAR HOY                     CONSUMO HOY
-+------------------+          +------------------+
-|SOLAR HOY         |          |CONSUMO HOY       |
-|         14.84 kWh|          |         18.95 kWh|
-|       #   #      |          |   #       #      |
-|__#_#_#_#_#_#_#___|          |__#_#_#_#_#_#_#___|
-|00   06   12   18 |          |00   06   12   18 |
-+------------------+          +------------------+
+SOLAR HOY                    CONSUMO HOY
++------------------+         +------------------+
+|SOLAR HOY         |         |CONSUMO HOY       |
+|        14.84 kWh |         |        18.95 kWh |
+|       #   #      |         |   #       #      |
+|__#_#_#_#_#_#_#___|         |__#_#_#_#_#_#_#___|
+|00   06   12   18 |         |00   06   12   18 |
++------------------+         +------------------+
 ```
 
-The live numbers are drawn at the largest text size that fits: size 5 (40 px) for four
-glyphs such as `0.02`, size 4 for five such as `+0.67`, never below size 3. The caption line
-shows the age of the last good read — `34s`, `34m`, `OBSOLETO` after 3 minutes without a
-successful read, `SIN DATOS` if nothing ever arrived. Production below 0.05 kW is shown as 0
-(night inverter/CT noise).
+The live numbers are right-aligned at 24 pt (~24 px tall); `+0.67` is 113 px wide, which
+still fits. The caption turns into `OBSOLETO` after 3 minutes without a successful read and
+`SIN DATOS` if nothing ever arrived. Production below 0.05 kW is shown as 0 (night
+inverter/CT noise).
 
-Each graph screen has one bar per elapsed local hour, scaled to the busiest hour of that
-series, with a tick and a `00/06/12/18` label every 6 hours. Bars appear as the day passes,
-so mid-morning there are fewer than 24; the firmware checks that they add up to the total.
+Each graph screen shows the day's total at 12 pt in the blue area, above one bar per elapsed
+local hour scaled to the busiest hour of that series, with a tick and a `00/06/12/18` label
+every 6 hours. Bars appear as the day passes, so mid-morning there are fewer than 24; the
+firmware checks that they add up to the total.
 
 ## Hardware
 
@@ -180,8 +185,8 @@ git-ignored and regenerated by this script; do not edit it by hand.
 .\arduino.ps1 monitor -p COM3 -c baudrate=115200
 ```
 
-`eesz=1M64` is 1 MB flash / 64 KB SPIFFS. Measured for the solar sketch: 271784 B flash
-(26% of 1 MB), 60999 B IRAM (93% of 65536, 28231 B of it code), 37284 B static RAM of 80 KB.
+`eesz=1M64` is 1 MB flash / 64 KB SPIFFS. Measured for the solar sketch: 286456 B flash
+(26% of 1 MB), 60999 B IRAM (93% of 65536, 28231 B of it code), 37272 B static RAM of 80 KB.
 IRAM is the tight one — it does not change when Wi-Fi connects, so it is effectively a
 fixed budget. The WebSocket client, the 4 KB reply buffer and the drawing code all compete
 for it; add something large and the link fails before the sketch does.
