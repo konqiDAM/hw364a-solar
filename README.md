@@ -1,24 +1,49 @@
 # HW-364A solar monitor
 
-Live solar power on a 0.96" OLED, read from a Home Assistant instance on the same LAN.
+Live solar power and today's hourly production on a 0.96" OLED, read from a Home Assistant
+instance on the same LAN.
 
 The board is a cheap **ESP8266 ESP-12F** (sold as HW-364A) with an SSD1306 128x64 OLED
-soldered on. Firmware polls three Home Assistant sensors once a minute and shows solar
-production, house consumption and grid import/export in kW. A PC-side script does the same
-query from PowerShell, plus today's energy totals from HA statistics.
+soldered on. Firmware polls three Home Assistant sensors once a minute for live production,
+house consumption and grid import/export, and every 15 minutes pulls today's energy
+statistics over a WebSocket. Two screens rotate every 8 s.
+
+Live screen:
 
 ```
 +------------------------------+
-|SOLAR          1.24           |
-|HOUSE          0.72           |
-|GRID    IN     0.70           |
-|                        34s   |
+|SOLAR                    34s  |
+| 1.24 kW                      |
+|                              |
+|HOUSE  0.72                   |
+|GRID   0.70  IN               |
 +------------------------------+
 ```
 
-`IN` / `OUT` is the grid direction, `34s` is the age of the last good read. After 3
-minutes without a successful read the corner shows `STALE`; if nothing ever arrived it
-shows `no data`. Production below 0.05 kW is shown as 0 (night inverter/CT noise).
+Today screen:
+
+```
++------------------------------+
+|TODAY 14.81 kWh           P1  |
+|                              |
+|              #               |
+|        #     #   #           |
+|    #   # #   # # #   #   #   |
+|__#_#_#_#_#_#_#_#_#_#_#_#_#___|
+|00      06      12      18    |
++------------------------------+
+```
+
+Production is drawn at text size 3, HOUSE and GRID at size 2. The GRID number carries its own
+sign — `+0.72` importing, `-1.05` exporting — because there is no room for an `IN`/`OUT`
+label next to a size-2 number, and the top right is the age of the last good read — `34s`
+below a minute, `34m` above, `STALE` after 3 minutes without a successful read, `no data`
+if nothing ever arrived. Production below 0.05 kW is shown as 0 (night inverter/CT noise).
+
+The today screen has one bar per elapsed local hour, scaled to the busiest hour of the day,
+with a tick and a `00/06/12/18` label every 6 hours and a static `P1` marker. Bars appear as
+the day passes, so mid-morning there are fewer than 24; the firmware checks that they add up
+to the total in the title.
 
 ## Hardware
 
@@ -37,27 +62,50 @@ On this board the OLED is on **GPIO14 / GPIO12** instead, which is why every ske
 
 ## How the data path works
 
-1. Home Assistant at `http://<ha-host>:8123` (plain HTTP on the LAN) exposes the Envoy
-   sensors as `sensor.placassolares_envoy_<serial>_*`.
-2. The firmware does three `GET /api/states/<entity>` calls per minute with an
-   `Authorization: Bearer <token>` header. No JSON library: each reply carries one
-   `"state":"<number>"` field, which is extracted with a substring search.
-3. It draws the three numbers and the age of the last good read.
-4. It prints a self-check line on serial: the three values must satisfy
-   `house == production + net` within CT noise.
+1. Home Assistant at `http://<ha-host>:8123` (plain HTTP and plain `ws://` on the LAN)
+   exposes the Envoy sensors as `sensor.placassolares_envoy_<serial>_*`.
+2. **Live kW, REST.** The firmware does three `GET /api/states/<entity>` calls per minute
+   with an `Authorization: Bearer <token>` header. No JSON library: each reply carries one
+   `"state":"<number>"` field, which is extracted with a substring search and converted
+   with `atof`.
+3. **Today, WebSocket statistics.** Every 15 minutes it opens
+   `ws://<ha-host>:8123/api/websocket`, authenticates with the same token and sends
+   `recorder/statistics_during_period` twice for
+   `sensor.placassolares_envoy_<serial>_energy_production_today`:
+
+   - `period:"day"` over the last 3 days. The last bucket is today; its `start` epoch is
+     **local midnight** in HA's timezone.
+   - `period:"hour"` with that epoch as `start_time`. The reply is therefore exactly
+     today's local hours, one `change` value each.
+
+   That day-bucket epoch is the whole timezone trick: the board never needs a clock or a
+   timezone database, it only reuses the epoch HA already computed. The sole absolute time
+   it needs is "3 days ago", taken from the UTC `Date:` header of an HTTP reply.
+
+4. No WebSocket or JSON library. The client is a handshake, masked text frames, 16-bit
+   payload lengths and fragmented messages; replies are scanned for `"start":` and
+   `"change":` substrings. A general-purpose WebSocket + JSON library does not fit the
+   remaining IRAM, and the replies are small and fixed-shape.
+
+5. It draws the live screen, alternates to the today screen every 8 s, and prints two
+   self-checks on serial: `house == production + net` within CT noise, and the hourly bars
+   summing to the day total.
 
 ```
-prod 0.000  house 0.721  net +0.695 kW  drift 0.026 OK
+prod 0.000  house 0.783  net +0.780 kW  drift 0.003 OK
+stats day 14.81 kWh  22 bars  sum 14.81  OK
 ```
 
-Grid is `+` when importing, `-` when exporting.
+Grid is `+` when importing, `-` when exporting. When a statistics fetch fails the reason is
+printed (`no 101`, `auth failed`, `no day bucket`, `no reply`, `query failed`) and the last
+values stay on screen instead of being blanked.
 
 ## Repo layout
 
 ```
 arduino.ps1                       portable arduino-cli wrapper (all state in .arduino\)
 firmware/HW364A_Hello/            minimal sketch: init the OLED, print "Hello HW-364A"
-firmware/HW364A_Solar/            the real sketch (solar / house / grid kW)
+firmware/HW364A_Solar/            the real sketch: live kW + today's chart, REST + minimal WS client
 tools/ha-probe.ps1                PC-side probe: live kW, -Stats for today's kWh + hourly bars
 tools/make-config.ps1             generates firmware/HW364A_Solar/config.h from .secrets\ha.env
 .secrets/ha.env                   local only, git-ignored (HA URL, token, Wi-Fi)
@@ -119,9 +167,11 @@ git-ignored and regenerated by this script; do not edit it by hand.
 .\arduino.ps1 monitor -p COM3 -c baudrate=115200
 ```
 
-`eesz=1M64` is 1 MB flash / 64 KB SPIFFS. Measured for the solar sketch: 262396 B flash
-(25% of 1 MB), 60931 B IRAM (92%), 36% RAM. IRAM is the tight one — it does not change
-when Wi-Fi connects, so it is effectively a fixed budget.
+`eesz=1M64` is 1 MB flash / 64 KB SPIFFS. Measured for the solar sketch: 270776 B flash
+(26% of 1 MB), 60999 B IRAM (93% of 65536, 28231 B of it code), ~36 KB static RAM of 80 KB.
+IRAM is the tight one — it does not change when Wi-Fi connects, so it is effectively a
+fixed budget. The WebSocket client, the 4 KB reply buffer and the drawing code all compete
+for it; add something large and the link fails before the sketch does.
 
 ## PC-side probe
 
@@ -130,7 +180,7 @@ can gate firmware work. The `hw` host below stands for `HA_URL` from that file.
 
 ```powershell
 .\tools\ha-probe.ps1           # live power, REST
-.\tools\ha-probe.ps1 -Stats    # + today's kWh totals and 24 hourly bars, WebSocket
+.\tools\ha-probe.ps1 -Stats    # + today's kWh totals and hourly bars, WebSocket
 ```
 
 Sample:
@@ -156,10 +206,11 @@ values disagree by more than 0.05 kW.
 
 - `.secrets/`, `firmware/*/config.h`, `.arduino/` and `tools/arduino-cli.exe` are
   git-ignored. Nothing in this repo contains a token or a password.
-- The firmware talks to HA over **plain HTTP inside the LAN**. The token crosses the
-  network unencrypted and HA must be reachable by IP/hostname (no cloud). That is an
-  accepted risk for a home LAN only. HTTPS would need a TLS stack plus a CA bundle on the
-  ESP8266, which does not fit comfortably next to the rest of the sketch.
+- The firmware talks to HA over **plain HTTP** and **plain `ws://` on port 8123**, all
+  inside the LAN. The token crosses the network unencrypted both as a Bearer header and in
+  the WebSocket auth message, and HA must be reachable by IP/hostname (no cloud). That is an
+  accepted risk for a home LAN only. HTTPS/WSS would need a TLS stack plus a CA bundle on
+  the ESP8266, which does not fit next to the rest of the sketch.
 - A non-admin long-lived token is sufficient: read state via REST, read statistics via
   WebSocket. No service calls, no admin endpoints.
 - Anyone holding the token can read every entity HA knows. Rotate it in HA if a device
@@ -167,10 +218,11 @@ values disagree by more than 0.05 kW.
 
 ## Not implemented yet
 
-- **Today's energy on the OLED.** The `*_energy_*_today` sensors hold *lifetime* counters,
-  not today's energy. Today's totals only exist as hourly statistics deltas from
-  `recorder/statistics_during_period`, which is WebSocket-only and too heavy for the
-  ESP8266 as written. `tools\ha-probe.ps1 -Stats` shows the numbers on the PC instead.
-- **Hourly bars on the OLED.** Same reason; the day graph (24 local-hour points) stays on
-  the PC.
-- No config portal, no NTP clock, no OTA, no history buffering.
+- **House consumption graph.** Only production is charted on the today screen; house
+  consumption and grid are live numbers only.
+- **History buffering.** The board shows today's statistics as HA has them and stores
+  nothing itself; after a reboot it re-reads HA, and there are no past days.
+- **Consumption totals.** The firmware queries only the production-today statistic. `net`
+  and `house` today totals are still PC-only (`ha-probe.ps1 -Stats`).
+- No config portal, no NTP clock, no OTA. The only clock is the `Date:` header of an HTTP
+  reply, which is enough to ask for "3 days ago" and nothing more.

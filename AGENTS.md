@@ -53,10 +53,17 @@ from it) are git-ignored and hold live credentials.
 
 - One sketch per folder, folder name == `.ino` name.
 - `firmware/HW364A_Hello/` — minimal OLED hello world; useful to prove wiring/toolchain.
-- `firmware/HW364A_Solar/` — the real sketch: 3 REST `GET /api/states/<entity>` calls per
-  60 s, Bearer token, one `"state":"<number>"` field extracted by substring (deliberately
-  no JSON library), `STALE` after 3 minutes without a good read, Wi-Fi reconnect each
-  loop, serial self-check `house == production + net`.
+- `firmware/HW364A_Solar/` — the real sketch, two screens flipping every 8 s.
+  - live: 3 REST `GET /api/states/<entity>` per 60 s, Bearer token, one
+    `"state":"<number>"` field extracted by substring (deliberately no JSON library),
+    production at text size 3, `STALE` after 3 minutes without a good read, Wi-Fi
+    reconnect each loop.
+  - today: today's total plus 24 hourly bars from `recorder/statistics_during_period`,
+    every 15 minutes over a hand-rolled `ws://` client on 8123 (deliberately no WebSocket
+    library).
+  - one serial self-check per screen: `house == production + net`, and the hourly bars
+    summing to the day total. Failures print their reason and keep the last values on
+    screen.
 - `tools/ha-probe.ps1` — PC-side probe, REST live kW, `-Stats` adds today's kWh and hourly
   bars via `recorder/statistics_during_period` over WebSocket. It reads the env file
   itself. Keep it token-silent and keep the non-zero exit on failure.
@@ -70,16 +77,39 @@ from it) are git-ignored and hold live credentials.
 ## Current state and known limits
 
 - Both sketches compile. `HW364A_Solar` was built, flashed and verified against live HA
-  (2026-11-29): flash 262396 B (25%), IRAM 60931 B (92%), RAM 36%. IRAM is the binding
-  constraint and does not change when Wi-Fi connects.
-- `*_energy_*_today` sensors are lifetime counters, **not** today's energy. Today's totals
-  and hourly bars require statistics deltas over WebSocket and currently exist only in
-  `ha-probe.ps1 -Stats`. Do not "just display the today sensor" — that number is wrong.
-- HA timezone is Europe/Madrid; hourly statistics buckets are local hours, day graph =
-  24 points. The probe maps that to Windows zone id `Romance Standard Time`.
+  (2026-11-29): flash 270776 B (~26% of 1 MB), IRAM code 28231 B, total IRAM
+  60999/65536 (~93%), static RAM ~36 KB of 80 KB. IRAM is the binding constraint and does
+  not change when Wi-Fi connects.
+- `*_energy_*_today` sensors are lifetime counters, **not** today's energy. The today screen
+  uses statistics deltas over WebSocket instead. Do not "just display the today sensor" —
+  that number is wrong.
+- HA timezone is Europe/Madrid; hourly statistics buckets are local hours. The board has no
+  clock and no timezone code: the `period:"day"` bucket for today starts at local midnight,
+  and that epoch is reused as `start_time` for the `period:"hour"` query. The only absolute
+  time is the HTTP `Date:` header, used to ask for "3 days ago". The probe still maps to
+  Windows zone id `Romance Standard Time`.
+- Mid-day, statistics only hold elapsed hours: ~22 bars at 22:00 is correct, not a parse
+  bug. Bars appear as the day passes; 24 is the maximum.
 - No config portal, OTA, NTP or history buffering. Don't add them unsolicited.
-- No HTTPS in the firmware: no TLS/bearer over TLS on this board. Plain LAN HTTP is a
-  known and accepted risk, documented in `README.md`.
+- No HTTPS in the firmware: no TLS/bearer over TLS on this board. Plain LAN HTTP (and plain
+  `ws://`) is a known and accepted risk, documented in `README.md`.
+
+## Lessons this sketch already paid for
+
+- **Fixed buffers truncate silently.** The WebSocket auth JSON was built in `auth[160]`;
+  a 183-char token was cut mid-string, HA answered `auth_invalid` and all the firmware said
+  was `auth failed`. It is now 320 and the reply is printed (server text only, never the
+  token). The same trap exists in `body[1400]` (states reply) and `rx[4096]` (one
+  statistics reply): too small means dropped bytes, not an error. Size a buffer, then check
+  the build.
+- **The WS client is deliberately shallow.** It checks for ` 101 ` but does not validate
+  `Sec-WebSocket-Accept`, sends a constant `Sec-WebSocket-Key` and a fixed mask, and rejects
+  64-bit frame lengths. Fine for HA on the LAN; do not reuse it over the internet.
+- **Statistics need a clock only for `start_time`.** No NTP, no timezone database: the UTC
+  `Date:` header of any HTTP reply gives "now", and HA's own day bucket gives local
+  midnight. Anything that parses or formats local time on the board is a regression.
+- **Fewer than 24 bars is normal.** Future hours have no buckets yet, so 22 bars at 22:00 is
+  the expected output and the sum still matches the day total.
 
 ## Working rules
 
