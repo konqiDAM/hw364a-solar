@@ -195,6 +195,7 @@ static bool wsRead(WiFiClient &c, uint32_t deadline) {
   bool overflow = false;
   static const uint8_t pong[6] = {0x8A, 0x80, 0x37, 0xfa, 0x21, 0x3d};   // masked, empty
   for (;;) {
+    if ((int32_t)(millis() - deadline) > 0) return false;   // a streaming peer must not stall us
     int b0 = readByte(c, deadline), b1 = readByte(c, deadline);
     if (b0 < 0 || b1 < 0) return false;
     uint8_t op = b0 & 0x0F;
@@ -287,7 +288,7 @@ static bool wsQuery(WiFiClient &c, const char *cmd, uint16_t id) {
 static bool parseNumber(const char *p, double *out) {
   char *end = NULL;
   double v = strtod(p, &end);
-  if (end == p || v != v) return false;                 // no digits, or NaN
+  if (end == p || !isfinite(v)) return false;           // no digits, NaN or infinity
   while (*end == ' ' || *end == '\r' || *end == '\n') end++;
   if (*end != '"' && *end != ',' && *end != '}' && *end != 0) return false;
   *out = v;
@@ -533,11 +534,14 @@ static void drawGraph(bool cons) {
     oled.drawPixel(x + 1, base + 1, SSD1306_WHITE);   // hour tick
   }
   oled.setTextSize(1);
-  for (uint8_t i = 0; i < n; i += 6) {                // 00,06,12,18 (+24 on a 25-hour day)
-    if (2 + i * 5 + 12 > 128) break;                  // a 2-glyph label would clip
+  for (uint8_t i = 0; i < n; i++) {                   // labels follow the bucket hour, not the index
+    uint32_t rel = at[i] >= winStart ? at[i] - winStart : 0;
+    int hr = (int)(rel / 3600);
+    if (hr < 0 || hr > 24 || hr % 6) continue;
+    if (2 + hr * 5 + 12 > 128) break;                 // a 2-glyph label would clip
     char lbl[3];
-    snprintf(lbl, sizeof lbl, "%02u", i);
-    oled.setCursor(2 + i * 5, base + 3);
+    snprintf(lbl, sizeof lbl, "%02d", hr);
+    oled.setCursor(2 + hr * 5, base + 3);
     oled.print(lbl);
   }
   oled.display();

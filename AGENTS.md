@@ -97,8 +97,8 @@ from it) are git-ignored and hold live credentials.
 ## Current state and known limits
 
 - Both sketches compile. `HW364A_Solar` was built, flashed and verified against live HA
-  (2026-11-29): flash 291960 B (~28% of 1 MB), IRAM code 28231 B, total IRAM
-  60999/65536 (~93%), static RAM 37304 B of 80 KB. IRAM is the binding constraint and does
+  (2026-11-29): flash 292808 B (~28% of 1 MB), IRAM code 28231 B, total IRAM
+  60999/65536 (~93%), static RAM 37664 B of 80 KB. IRAM is the binding constraint and does
   not change when Wi-Fi connects.
 - `*_energy_*_today` sensors are lifetime counters, **not** today's energy. The today screen
   uses statistics deltas over WebSocket instead. Do not "just display the today sensor" —
@@ -114,7 +114,8 @@ from it) are git-ignored and hold live credentials.
   time is the HTTP `Date:` header, used to ask for "3 days ago". The probe still maps to
   Windows zone id `Romance Standard Time`.
 - Mid-day, statistics only hold elapsed hours: ~22 bars at 22:00 is correct, not a parse
-  bug. Bars appear as the day passes; 24 is the maximum.
+  bug. Bars appear as the day passes; 24 is the maximum on an ordinary day and 25 on the DST
+  fall-back day.
 - No config portal, OTA, NTP or history buffering. Don't add them unsolicited.
 - No HTTPS in the firmware: no TLS/bearer over TLS on this board. Plain LAN HTTP (and plain
   `ws://`) is a known and accepted risk, documented in `README.md`.
@@ -124,9 +125,9 @@ from it) are git-ignored and hold live credentials.
 - **Fixed buffers truncate silently.** The WebSocket auth JSON was built in `auth[160]`;
   a 183-char token was cut mid-string, HA answered `auth_invalid` and all the firmware said
   was `auth failed`. It is now 384 and the reply is printed (server text only, never the
-  token). The same trap exists in `body[1400]` (states reply) and `rx[4096]` (one
-  statistics reply): too small means dropped bytes, not an error. Size a buffer, then check
-  the build.
+  token). `body[1400]` (one states reply) and `rx[4096]` (one statistics reply) now detect
+  truncation and fail with `reply too big`, so an undersized buffer is a visible error, not
+  silent corruption. Size a buffer, then check the build.
 - **The WS client is deliberately shallow.** It checks for ` 101 ` but does not validate
   `Sec-WebSocket-Accept`, sends a constant `Sec-WebSocket-Key` and a fixed mask, and rejects
   64-bit frame lengths. Fine for HA on the LAN; do not reuse it over the internet.
