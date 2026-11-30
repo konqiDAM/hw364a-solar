@@ -102,8 +102,8 @@ from it) are git-ignored and hold live credentials.
 ## Current state and known limits
 
 - Both sketches compile. `HW364A_Solar` was built, flashed and verified against live HA
-  (2026-11-29): flash 292808 B (~28% of 1 MB), IRAM code 28231 B, total IRAM
-  60999/65536 (~93%), static RAM 37664 B of 80 KB. IRAM is the binding constraint and does
+  (2026-11-29): flash 293432 B (~28% of 1 MB), IRAM code 28231 B, total IRAM
+  60999/65536 (~93%), static RAM 37744 B of 80 KB. IRAM is the binding constraint and does
   not change when Wi-Fi connects.
 - `*_energy_*_today` sensors are lifetime counters, **not** today's energy. The today screen
   uses statistics deltas over WebSocket instead. Do not "just display the today sensor" —

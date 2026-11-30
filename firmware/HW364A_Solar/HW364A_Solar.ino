@@ -114,6 +114,7 @@ static void isoFromEpoch(uint32_t t, char *out, size_t n) {
 
 // ------------------------------------------------------------------ REST state
 static bool parseNumber(const char *p, double *out);   // defined with the statistics parsing
+static bool parseQuoted(const char *p, double *out);
 
 bool fetchKw(uint8_t i, float *out) {
   WiFiClient c;
@@ -133,7 +134,7 @@ bool fetchKw(uint8_t i, float *out) {
   bool over = false;
   uint32_t t0 = millis();
   while (millis() - t0 < TIMEOUT_MS) {
-    while (c.available()) {
+    while (c.available() && millis() - t0 < TIMEOUT_MS) {   // deadline inside the drain too
       int ch = c.read();
       if (ch < 0) break;
       if (len < sizeof(body) - 1) body[len++] = (char)ch;
@@ -156,7 +157,8 @@ bool fetchKw(uint8_t i, float *out) {
   p += 9;
   if (!strncmp(p, "unavailable", 11) || !strncmp(p, "unknown", 7)) { lastErr = "sensor unavailable"; return false; }
   double v;
-  if (!parseNumber(p, &v)) { lastErr = "sensor not numeric"; return false; }   // "", "none", junk
+  if (!parseQuoted(p, &v)) { lastErr = "sensor not numeric"; return false; }   // "", "none", junk
+  if (!isfinite(v) || fabs(v) > 1e6) { lastErr = "sensor range"; return false; }
   // A frozen value is the only sign of a dead Envoy: HA keeps serving the last state with 200.
   const char *lu = strstr(body, "\"last_updated\":\"");
   if (lu && nowS) {
@@ -329,6 +331,15 @@ static bool bucketField(const char *p, const char *nextStart, const char **endOu
 
 static bool saneEpoch(double ms) { return ms > 0 && ms < 4102444800000.0; }   // before year 2100
 
+// REST states are quoted: the value must end at the closing quote, so "1,5" is not read as 1.
+static bool parseQuoted(const char *p, double *out) {
+  char *end = NULL;
+  double v = strtod(p, &end);
+  if (end == p || !isfinite(v) || *end != '"') return false;
+  *out = v;
+  return true;
+}
+
 // Last {start, end, change} triple of the reply.
 static bool parseLastBucket(uint32_t *startS, uint32_t *endS, float *kwh) {
   const char *p = rx;
@@ -392,7 +403,7 @@ static bool fetchSeries(WiFiClient &c, const char *entity,
   // hourly window there and sum the bars for the day total.
   bool fromHours = false;
   if (nowS && e <= nowS) {
-    if (nowS - e > 25 * 3600UL) { statsErr = "day bucket stale"; return false; }
+    if (nowS - e > 2 * 3600UL) { statsErr = "day bucket stale"; return false; }   // only just after midnight
     s = e;
     e = s + 25 * 3600UL;   // longest local day (DST fall-back), only guards rollover
     d = 0;
@@ -482,7 +493,7 @@ static void band(const char *label) {
 
 static void drawLive(uint8_t idx) {
   static const char *NAME[3] = {"SOLAR kW", "CONSUMO kW", "RED kW"};
-  char v[10];
+  char v[24];
 
   bool have = kwOkMs[idx] != 0;
   bool stale = have && millis() - kwOkMs[idx] > STALE_MS;
