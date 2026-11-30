@@ -56,8 +56,10 @@ SOLAR HOY                    CONSUM HOY
 The caption carries the name, the unit and (for the meter) the direction — `IMPORT kW`,
 `EXPORT kW`, `CERO kW` — so nothing has to sit under the number and cross into the blue
 area. Live numbers are right-aligned at 24 pt; `+0.67` is 113 px wide, which still fits. The
-caption turns into `OBSOLETO` after 3 minutes without a successful read and `SIN DATOS` if
-nothing ever arrived. Production below 0.05 kW is shown as 0 (night inverter/CT noise).
+caption turns into `OBSOLETO` after 3 minutes without a good reading and `SIN DATOS` if
+nothing ever arrived. A reading counts as good only if HA's own `last_updated` is younger
+than 3 minutes: a dead Envoy keeps serving its final value with HTTP 200, so the timestamp
+is the only way to tell frozen data from live data. Production below 0.05 kW is shown as 0 (night inverter/CT noise).
 
 Each graph screen shows the day's total at 12 pt in the blue area, above one bar per returned
 hourly bucket scaled to the busiest hour of that series. Each bar is placed by its bucket's

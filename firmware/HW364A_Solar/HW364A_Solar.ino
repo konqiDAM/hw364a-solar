@@ -35,8 +35,7 @@ const uint32_t STALE_MS = 180000;    // distrust a power reading older than 3 mi
 const uint32_t TIMEOUT_MS = 5000;
 
 float kw[3];
-bool fetched[3];
-uint32_t lastOkMs = 0;
+uint32_t kwOkMs[3] = {0, 0, 0};   // 0 = never fetched; otherwise when it last read well
 const char *lastErr = "";
 
 float hourKwh[25];   // 25 on the DST fall-back day
@@ -98,6 +97,13 @@ static uint32_t parseHttpDate(const char *resp) {
   return (uint32_t)(daysFromCivil(y, mo, d) * 86400L + hh * 3600 + mm * 60 + ss);
 }
 
+// "2026-11-29T20:21:39.123456+00:00" -> UTC seconds (HA always sends UTC here)
+static uint32_t parseIso(const char *s) {
+  int y, mo, d, hh, mi, ss;
+  if (sscanf(s, "%4d-%2d-%2dT%2d:%2d:%2d", &y, &mo, &d, &hh, &mi, &ss) != 6) return 0;
+  return (uint32_t)(daysFromCivil(y, (unsigned)mo, (unsigned)d) * 86400L + hh * 3600 + mi * 60 + ss);
+}
+
 // UTC seconds -> "2026-11-29T00:00:00+00:00" (offset is always UTC; HA accepts it)
 static void isoFromEpoch(uint32_t t, char *out, size_t n) {
   int y; unsigned mo, d;
@@ -151,6 +157,12 @@ bool fetchKw(uint8_t i, float *out) {
   if (!strncmp(p, "unavailable", 11) || !strncmp(p, "unknown", 7)) { lastErr = "sensor unavailable"; return false; }
   double v;
   if (!parseNumber(p, &v)) { lastErr = "sensor not numeric"; return false; }   // "", "none", junk
+  // A frozen value is the only sign of a dead Envoy: HA keeps serving the last state with 200.
+  const char *lu = strstr(body, "\"last_updated\":\"");
+  if (lu && nowS) {
+    uint32_t ts = parseIso(lu + 16);
+    if (ts && nowS > ts + 180) { lastErr = "sensor stale"; return false; }
+  }
   *out = (float)v;
   return true;
 }
@@ -468,19 +480,14 @@ static void band(const char *label) {
   oled.setFont(NULL);
 }
 
-static void ageText(char *out, size_t n) {
-  if (lastOkMs == 0) { snprintf(out, n, "SIN DATOS"); return; }
-  uint32_t ms = millis() - lastOkMs;
-  if (ms > STALE_MS) snprintf(out, n, "OBSOLETO");
-  else if (ms < 60000) snprintf(out, n, "%lus", (unsigned long)(ms / 1000));
-  else snprintf(out, n, "%lum", (unsigned long)(ms / 60000));
-}
-
 static void drawLive(uint8_t idx) {
   static const char *NAME[3] = {"SOLAR kW", "CONSUMO kW", "RED kW"};
   char v[10];
 
-  dtostrf(fetched[idx] ? kw[idx] : 0, 0, 2, v);
+  bool have = kwOkMs[idx] != 0;
+  bool stale = have && millis() - kwOkMs[idx] > STALE_MS;
+
+  dtostrf(have ? kw[idx] : 0, 0, 2, v);
   if (idx == 2 && v[0] != '-') {                     // grid sign: + importando, - exportando
     memmove(v + 1, v, strlen(v) + 1);
     v[0] = '+';
@@ -488,15 +495,14 @@ static void drawLive(uint8_t idx) {
 
   // the caption carries name, unit and grid direction; it turns into the stale state
   const char *cap = NAME[idx];
-  if (idx == 2 && fetched[2]) {
+  if (idx == 2 && have) {
     cap = fabsf(kw[2]) < 0.05 ? "CERO kW" : (kw[2] > 0 ? "IMPORT kW" : "EXPORT kW");
   }
-  bool stale = lastOkMs == 0 || millis() - lastOkMs > STALE_MS;
-  if (!fetched[idx]) cap = "SIN DATOS";
-  else if (stale) cap = "OBSOLETO";
+  if (!have) cap = "SIN DATOS";                      // never read
+  else if (stale) cap = "OBSOLETO";                  // last read too old, show it anyway
   band(cap);
 
-  const char *shown = fetched[idx] ? v : "--";
+  const char *shown = have ? v : "--";
   // largest font whose measured width fits; +10.00 at 24 pt would run past the left edge
   const GFXfont *f = &FreeSansBold24pt7b;
   int baseline = 52;
@@ -529,7 +535,8 @@ static void drawGraph(bool cons) {
   if (!ok) {
     oled.setFont(&FreeSansBold9pt7b);
     oled.setCursor(0, 40);
-    oled.print(rolled ? "NUEVO DIA" : (have ? "OBSOLETO" : "SIN DATOS"));
+    // precedence: never fetched, then too old, then the day has turned over
+  oled.print(!have ? "SIN DATOS" : (!fresh ? "OBSOLETO" : "NUEVO DIA"));
     oled.setFont(NULL);
     oled.display();
     return;
@@ -580,13 +587,15 @@ void draw() {
 
 // self-checks: house == production + net; hourly bars must add up to the day total
 void checkPower() {
-  if (!(fetched[0] && fetched[1] && fetched[2])) {
-    Serial.printf("power fetch failed: %s\n", lastErr);
+  if (!kwOkMs[0] || !kwOkMs[1] || !kwOkMs[2]) {
+    Serial.printf("power pending: %s\n", lastErr);
     return;
   }
   float drift = fabsf(kw[1] - (kw[0] + kw[2]));
-  Serial.printf("prod %.3f  house %.3f  net %+.3f kW  drift %.3f %s\n",
-                kw[0], kw[1], kw[2], drift, drift <= 0.05 ? "OK" : "WARN");
+  bool stale = millis() - kwOkMs[0] > STALE_MS || millis() - kwOkMs[1] > STALE_MS ||
+               millis() - kwOkMs[2] > STALE_MS;
+  Serial.printf("prod %.3f  house %.3f  net %+.3f kW  drift %.3f %s%s\n",
+                kw[0], kw[1], kw[2], drift, drift <= 0.05 ? "OK" : "WARN", stale ? " (stale)" : "");
 }
 
 void checkSeries(const char *name, bool have, uint32_t endS, float total, const float *bars, uint8_t n) {
@@ -619,13 +628,13 @@ void connectWifi() {
 }
 
 void pollPower() {
-  bool all = true;
   for (uint8_t i = 0; i < 3; i++) {
-    fetched[i] = fetchKw(i, &kw[i]);
-    if (fetched[i] && i == 0 && kw[i] < 0.05) kw[i] = 0;   // night inverter/CT noise
-    if (!fetched[i]) all = false;
+    float v;
+    if (!fetchKw(i, &v)) continue;            // keep the last good value; age does the rest
+    if (i == 0 && v < 0.05) v = 0;            // night inverter/CT noise
+    kw[i] = v;
+    kwOkMs[i] = millis();
   }
-  if (all) lastOkMs = millis();
   checkPower();
 }
 
@@ -665,8 +674,8 @@ void loop() {
       forceDraw = true;
     }
     connectWifi();
-    fetched[0] = fetched[1] = fetched[2] = false;
   } else {
+    lastWl = WL_CONNECTED;                    // so the next drop redraws again
     if (first || millis() - lastPower >= POWER_MS) { pollPower(); lastPower = millis(); forceDraw = true; }
     if (first || millis() - lastStats >= STATS_MS) {
       if (nowS == 0) pollPower();             // statistics need a clock for start_time

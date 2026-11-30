@@ -59,7 +59,9 @@ from it) are git-ignored and hold live credentials.
     One screen per live value: `SOLAR kW`, `CONSUMO kW`, and the meter named
     `IMPORT kW` / `EXPORT kW` / `CERO kW`. Caption in the yellow band, number at 24 pt.
     The caption replaces itself with `OBSOLETO` after 3 minutes without a good read or
-    `SIN DATOS` if nothing arrived; Wi-Fi reconnect each loop.
+    `SIN DATOS` if nothing arrived. A read is good only when HA's `last_updated` is younger
+    than 180 s: a dead Envoy keeps answering 200 with the frozen value. The last good value
+    stays on screen and ages per sensor; Wi-Fi reconnect each loop.
   - production and consumption graphs (`SOLAR HOY`, `CONSUM HOY`): today's total plus up
     to 25 hourly bars per series from `recorder/statistics_during_period`, every 15 minutes
     over a hand-rolled `ws://` client on 8123 (deliberately no WebSocket library). One
