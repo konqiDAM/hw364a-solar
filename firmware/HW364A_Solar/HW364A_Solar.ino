@@ -500,9 +500,9 @@ static void drawLive(uint8_t idx) {
   bool stale = have && millis() - kwOkMs[idx] > STALE_MS;
 
   dtostrf(have ? kw[idx] : 0, 0, 2, v);
-  if (idx == 2 && v[0] != '-') {                     // grid sign: + importando, - exportando
-    memmove(v + 1, v, strlen(v) + 1);
-    v[0] = '+';
+  if (idx == 2) {
+    if (have && fabsf(kw[2]) < 0.05) snprintf(v, sizeof v, "0.00");   // CERO must not show a stray sign
+    else if (v[0] != '-') { memmove(v + 1, v, strlen(v) + 1); v[0] = '+'; }
   }
 
   // the caption carries name, unit and grid direction; it turns into the stale state
