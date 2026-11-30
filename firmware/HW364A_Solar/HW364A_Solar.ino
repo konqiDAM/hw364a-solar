@@ -626,6 +626,7 @@ void checkSeries(const char *name, bool have, uint32_t endS, float total, const 
 }
 
 void checkStats() {
+  if (statsErr[0]) Serial.printf("stats note: %s\n", statsErr);
   checkSeries("prod", haveStats, todayEndS, dayKwh, hourKwh, hourCount);
   checkSeries("cons", haveCons, consEndS, consDayKwh, consKwh, consCount);
 }
@@ -644,7 +645,7 @@ void connectWifi() {
 void pollPower() {
   for (uint8_t i = 0; i < 3; i++) {
     float v;
-    if (!fetchKw(i, &v)) continue;            // keep the last good value; age does the rest
+    if (!fetchKw(i, &v)) { Serial.printf("power[%u] failed: %s\n", i, lastErr); continue; }   // keep the last good value
     if (i == 0 && v < 0.05) v = 0;            // night inverter/CT noise
     kw[i] = v;
     kwOkMs[i] = millis();
