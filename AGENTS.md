@@ -55,7 +55,9 @@ from it) are git-ignored and hold live credentials.
 - `firmware/HW364A_Hello/` — minimal OLED hello world; useful to prove wiring/toolchain.
 - `firmware/HW364A_Solar/` — the real sketch, five screens flipping every 8 s.
   - live: 3 REST `GET /api/states/<entity>` per 60 s, Bearer token, one
-    `"state":"<number>"` field extracted by substring (deliberately no JSON library).
+    `"state":"<number>"` field extracted by substring (deliberately no JSON library) and parsed
+    with `parseQuoted`: the value must end at the closing quote and stay within +/-1e6, so
+    `"1,5"`, `null` or junk cannot pass as a number.
     One screen per live value: `SOLAR kW`, `CONSUMO kW`, and the meter named
     `IMPORT kW` / `EXPORT kW` / `CERO kW`. Caption in the yellow band, number at 24 pt.
     The caption replaces itself with `OBSOLETO` after 3 minutes without a good read or
@@ -111,12 +113,13 @@ from it) are git-ignored and hold live credentials.
 - HA timezone is Europe/Madrid; hourly statistics buckets are local hours. The board has no
   clock and no timezone code: the `period:"day"` bucket for today starts at local midnight,
   and that epoch is reused as `start_time` for the `period:"hour"` query. If the newest day
-  bucket has already ended (the first minutes after local midnight, before HA opens today's)
+  bucket has already ended (within two hours of local midnight, before HA opens today's)
   its `end` is the midnight boundary: start the hourly window there and sum the bars. Zero
   hourly buckets is a normal transient at an hour boundary and is tolerated when the day
   bucket is already known. In the fallback path (no day bucket yet) an empty series means
   there is nothing to show, so the series fails and the screen says `SIN DATOS`. The only absolute
-  time is the HTTP `Date:` header, used to ask for "3 days ago". The probe still maps to
+  absolute times come from the HTTP `Date:` header: "3 days ago" for the query window, the
+  ended/future bucket checks, and the `NUEVO DIA` rollover. The probe still maps to
   Windows zone id `Romance Standard Time`.
 - Mid-day, statistics only hold elapsed hours: ~22 bars at 22:00 is correct, not a parse
   bug. Bars appear as the day passes; 24 is the maximum on an ordinary day and 25 on the DST

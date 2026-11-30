@@ -93,7 +93,8 @@ if (-not $Stats) { return }
 # --- today's energy via WebSocket statistics ---------------------------------
 $tz = [TimeZoneInfo]::FindSystemTimeZoneById('Romance Standard Time')  # Europe/Madrid
 $now = [TimeZoneInfo]::ConvertTime([DateTimeOffset]::UtcNow, $tz)
-$start = [DateTimeOffset]::new($now.Year, $now.Month, $now.Day, 0, 0, 0, $tz.GetUtcOffset($now.DateTime))
+$midnight = [DateTime]::new($now.Year, $now.Month, $now.Day, 0, 0, 0)   # offset at midnight, not now: DST-safe
+$start = [DateTimeOffset]::new($midnight, $tz.GetUtcOffset($midnight))
 
 $ws = [System.Net.WebSockets.ClientWebSocket]::new()
 try {

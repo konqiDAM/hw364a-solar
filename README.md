@@ -39,7 +39,7 @@ SOLAR kW               CONSUMO kW              IMPORT kW
 +------------------+    +------------------+    +------------------+
 |SOLAR kW          |    |CONSUMO kW        |    |IMPORT kW         |
 |                  |    |                  |    |                  |
-|            0.02  |    |            0.69  |    |          +0.67   |
+|            0.00  |    |            0.69  |    |          +0.67   |
 |                  |    |                  |    |                  |
 +------------------+    +------------------+    +------------------+
 
@@ -63,8 +63,9 @@ is the only way to tell frozen data from live data. Production below 0.05 kW is 
 
 Each graph screen shows the day's total at 12 pt in the blue area, above one bar per returned
 hourly bucket scaled to the busiest hour of that series. Each bar is placed by its bucket's
-hour, not by its position in the reply, so a missing hour leaves a gap instead of shifting
-later bars; ticks and `00/06/12/18` labels follow the same hours. Bars appear as the day
+elapsed hour since local midnight, not by its position in the reply, so a missing hour
+leaves a gap instead of shifting later bars; ticks and `00/06/12/18` labels follow the same
+scale (on a DST day that is elapsed time, which can differ from the wall clock by an hour). Bars appear as the day
 passes, so mid-morning there are fewer than 24 (25 on the DST fall-back day).
 
 ## Hardware
@@ -124,8 +125,8 @@ prod day 14.84 kWh  23 bars  sum 14.84  OK
 cons day 18.95 kWh  23 bars  sum 18.95  OK
 ```
 
-Grid is `+` when importing, `-` when exporting. When a statistics fetch fails the reason is
-printed (`no 101`, `auth failed`, `no day bucket`, `no reply`, `query failed`) and the last
+Grid is `+` when importing, `-` when exporting. When a statistics fetch fails and there is
+no retained data to show, the reason is printed (`no 101`, `auth failed`, `no day bucket`, `no reply`, `query failed`) and the last
 values stay on screen instead of being blanked.
 
 ## Repo layout
