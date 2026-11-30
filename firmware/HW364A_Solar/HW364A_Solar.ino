@@ -556,7 +556,7 @@ static void drawGraph(bool cons) {
     return;
   }
 
-  char totalTxt[14];
+  char totalTxt[20];   // room for absurd-but-accepted totals
   snprintf(totalTxt, sizeof totalTxt, "%.2f kWh", total);
   const GFXfont *tf = &FreeSansBold12pt7b;      // 12pt ink is 17 above baseline
   int tbase = 34;
