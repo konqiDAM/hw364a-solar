@@ -55,6 +55,8 @@ uint32_t consStartS = 0;
 uint32_t consEndS = 0;
 const char *statsErr = "";
 uint32_t nowS = 0;                   // UTC seconds, from the last HTTP Date header
+uint32_t nowSetMs = 0;               // millis() when nowS was set: the clock can go stale
+uint16_t wsNextId = 2;               // HA requires strictly increasing command ids per connection
 
 uint8_t screen = 0;
 bool forceDraw = true;
@@ -150,7 +152,7 @@ bool fetchKw(uint8_t i, float *out) {
   if (strstr(body, "HTTP/1.1 401")) { lastErr = "401 token"; return false; }
   if (!strstr(body, "HTTP/1.1 200")) { lastErr = "http error"; return false; }
   uint32_t t = parseHttpDate(body);             // every response carries Date
-  if (t) nowS = t;
+  if (t) { nowS = t; nowSetMs = millis(); }
 
   const char *p = strstr(body, "\"state\":\"");
   if (!p) { lastErr = "no state field"; return false; }
@@ -160,11 +162,11 @@ bool fetchKw(uint8_t i, float *out) {
   if (!parseQuoted(p, &v)) { lastErr = "sensor not numeric"; return false; }   // "", "none", junk
   if (!isfinite(v) || fabs(v) > 1e6) { lastErr = "sensor range"; return false; }
   // A frozen value is the only sign of a dead Envoy: HA keeps serving the last state with 200.
+  // Without both timestamps the age is unknowable, and a frozen Envoy would look live.
   const char *lu = strstr(body, "\"last_updated\":\"");
-  if (lu && nowS) {
-    uint32_t ts = parseIso(lu + 16);
-    if (ts && nowS > ts + 180) { lastErr = "sensor stale"; return false; }
-  }
+  if (!lu || !nowS) { lastErr = "no timestamp"; return false; }
+  uint32_t ts = parseIso(lu + 16);
+  if (!ts || nowS > ts + 180) { lastErr = "sensor stale"; return false; }
   *out = (float)v;
   return true;
 }
@@ -276,6 +278,7 @@ static bool wsOpen(WiFiClient &c) {
   int m = snprintf(auth, sizeof auth, "{\"type\":\"auth\",\"access_token\":\"%s\"}", HA_TOKEN);
   if (m < 0 || m >= (int)sizeof auth) { statsErr = "auth too long"; return false; }
   wsSend(c, auth);
+  wsNextId = 2;   // fresh connection: ids must increase from here, also across a uint16 wrap
   if (!wsRead(c, millis() + TIMEOUT_MS) || !strstr(rx, "auth_ok")) {
     Serial.printf("ws greeting/reply: %.200s\n", rx);   // server text only, never the token
     statsErr = "auth failed";
@@ -283,8 +286,6 @@ static bool wsOpen(WiFiClient &c) {
   }
   return true;
 }
-
-static uint16_t wsNextId = 2;   // HA requires strictly increasing ids per connection
 
 // Sends one statistics command and waits for the reply carrying that id.
 static bool wsQuery(WiFiClient &c, const char *cmd, uint16_t id) {
@@ -689,17 +690,18 @@ void loop() {
     lastWl = WL_CONNECTED;                    // so the next drop redraws again
     if (first || millis() - lastPower >= POWER_MS) { pollPower(); lastPower = millis(); forceDraw = true; }
     if (first || millis() - lastStats >= STATS_MS) {
-      if (nowS == 0) pollPower();             // statistics need a clock for start_time
-      if (nowS == 0) {                        // never query from a 1970 window
+      if (nowS == 0 || millis() - nowSetMs > 120000UL) pollPower();   // Date header is the only clock
+      if (nowS == 0 || millis() - nowSetMs > 120000UL) {               // never query from a stale window
         statsErr = "no clock";
-        Serial.println("stats skipped: no clock");
+        Serial.println("stats skipped: stale clock");
       } else if (!fetchStats()) Serial.printf("stats failed: %s\n", statsErr[0] ? statsErr : "unknown");
       else checkStats();
       lastStats = millis();
       forceDraw = true;
     }
-    if (first || millis() - lastFlip >= FLIP_MS) { screen = (screen + 1) % 5; lastFlip = millis(); forceDraw = true; }
   }
+  // Rotation runs even offline, so stale values still age into OBSOLETO on the glass.
+  if (first || millis() - lastFlip >= FLIP_MS) { screen = (screen + 1) % 5; lastFlip = millis(); forceDraw = true; }
   first = false;
 
   if (forceDraw) { draw(); forceDraw = false; }
