@@ -215,21 +215,21 @@ can gate firmware work.
 .\tools\ha-probe.ps1 -Stats    # + today's kWh totals and hourly bars, WebSocket
 ```
 
-Sample from this lab just after midnight (one bucket so far, so its bar is full width):
+Sample from this lab just after midnight (one bucket so far, so its bar is full width; this
+machine is es-ES, hence the decimal commas and `net` without a sign):
 
 ```
-prod     0.023 kW   (185 s old)
-house    0.884 kW   (60 s old)
-net     +0.863 kW   (60 s old)
-OK     house = production + net (drift 0.002 kW)
-STALE  prod older than 3 min - Envoy may be offline
-NOTE   production 0.023 kW reads as zero below 0.05 (inverter/CT night noise)
+prod     0,022 kW   (36 s old)
+house    0,867 kW   (36 s old)
+net      0,823 kW   (36 s old)
+OK     house = production + net (drift 0,022 kW)
+NOTE   production 0,022 kW reads as zero below 0.05 (inverter/CT night noise)
 
-solar produced today (1 hourly buckets, from 00:00 Madrid): 0.03 kWh
-00  ########################################    0.03
+solar produced today (1 hourly buckets, from 00:00 Madrid): 0,03 kWh
+00  ########################################    0,03
 
-house consumed today (1 hourly buckets, from 00:00 Madrid): 0.84 kWh
-00  ########################################    0.84
+house consumed today (1 hourly buckets, from 00:00 Madrid): 0,84 kWh
+00  ########################################    0,84
 ```
 
 `-Stats` reports `STALE` for sensors older than 3 minutes and `WARN` when the three live
