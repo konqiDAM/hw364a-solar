@@ -166,7 +166,7 @@ bool fetchKw(uint8_t i, float *out) {
   const char *lu = strstr(body, "\"last_updated\":\"");
   if (!lu || !nowS) { lastErr = "no timestamp"; return false; }
   uint32_t ts = parseIso(lu + 16);
-  if (!ts || nowS > ts + 180) { lastErr = "sensor stale"; return false; }
+  if (!ts || nowS > ts + 180 || ts > nowS + 180) { lastErr = "sensor stale"; return false; }   // both directions
   *out = (float)v;
   return true;
 }
@@ -292,11 +292,13 @@ static bool wsQuery(WiFiClient &c, const char *cmd, uint16_t id) {
   wsSend(c, cmd);
   char want[18];
   snprintf(want, sizeof want, "\"id\":%u,", id);
+  bool matched = false;
   for (int tries = 0; tries < 5; tries++) {
     if (!wsRead(c, millis() + TIMEOUT_MS)) { if (!statsErr[0]) statsErr = "no reply"; return false; }
-    if (strstr(rx, want)) break;
+    if (strstr(rx, want)) { matched = true; break; }
     if (!strstr(rx, "\"type\":\"event\"")) { if (!statsErr[0]) statsErr = "no reply"; return false; }
   }
+  if (!matched) { if (!statsErr[0]) statsErr = "no reply"; return false; }   // never trust another id
   if (!strstr(rx, "\"success\":true")) {
     Serial.printf("ws query failed: %.140s\n", rx);   // server text only
     statsErr = "query failed";
@@ -351,7 +353,7 @@ static bool parseLastBucket(uint32_t *startS, uint32_t *endS, float *kwh) {
     if (!bucketField(p, strstr(p, "\"start\":"), &en, &ch)) return false;
     double startMs, endMs, change;
     if (!parseNumber(p, &startMs) || !parseNumber(en + 6, &endMs) || !parseNumber(ch + 9, &change)) return false;
-    if (!saneEpoch(startMs) || !saneEpoch(endMs)) return false;
+    if (!saneEpoch(startMs) || !saneEpoch(endMs) || fabs(change) > 1e6) return false;
     if (startS) *startS = (uint32_t)(startMs / 1000.0);
     if (endS) *endS = (uint32_t)(endMs / 1000.0);
     *kwh = (float)change;
@@ -371,7 +373,7 @@ static int parseChanges(float *out, uint32_t *starts, int max) {
     if (!bucketField(p, strstr(p, "\"start\":"), &en, &ch)) return -1;
     double startMs, change;
     if (!parseNumber(p, &startMs) || !parseNumber(ch + 9, &change)) return -1;
-    if (!saneEpoch(startMs)) return -1;
+    if (!saneEpoch(startMs) || fabs(change) > 1e6) return -1;   // 1e300 would become float inf
     if (starts) starts[n] = (uint32_t)(startMs / 1000.0);
     out[n++] = (float)change;
     p = ch + 9;
